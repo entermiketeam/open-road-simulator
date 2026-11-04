@@ -1,0 +1,20 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1",
+	"FriendlyName": "Open Road Sim",
+	"Description": "Bridge to the Go soft-body vehicle simulation (libopenroad): rendering, cameras, HUD, audio and input.",
+	"Category": "Simulation",
+	"CanContainContent": false,
+	"Modules": [
+		{
+			"Name": "OpenRoadSim",
+			"Type": "Runtime",
+			"LoadingPhase": "PreDefault",
+			"PlatformAllowList": [ "Win64", "Mac", "Linux" ]
+		}
+	],
+	"Plugins": [
+		{ "Name": "ProceduralMeshComponent", "Enabled": true }
+	]
+}

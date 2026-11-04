@@ -1,0 +1,21 @@
+# Go / library build output
+/build/
+
+# Unreal generated folders
+unreal/OpenRoad/Binaries/
+unreal/OpenRoad/Intermediate/
+unreal/OpenRoad/Saved/
+unreal/OpenRoad/DerivedDataCache/
+unreal/OpenRoad/Plugins/*/Binaries/
+unreal/OpenRoad/Plugins/*/Intermediate/
+unreal/OpenRoad/*.sln
+unreal/OpenRoad/*.xcworkspace
+unreal/OpenRoad/.vs/
+
+# Simulation library binaries are produced by scripts/build_lib.sh
+unreal/OpenRoad/Plugins/OpenRoadSim/Source/ThirdParty/OpenRoadLib/Mac/
+unreal/OpenRoad/Plugins/OpenRoadSim/Source/ThirdParty/OpenRoadLib/Win64/
+unreal/OpenRoad/Plugins/OpenRoadSim/Source/ThirdParty/OpenRoadLib/Linux/
+
+.DS_Store
+*.png

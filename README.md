@@ -1,0 +1,527 @@
+# Open Road Simulator
+
+An open-ended soft-body vehicle physics sandbox. Drive, crash and break five
+vehicles on a proving ground or a 1 km² open-world valley. Physics is
+real, not animated: every vehicle body is a node/beam structure that bends,
+crumples and tears, and damage feeds back into handling and engine
+performance.
+
+* **Simulation core: Go** (`sim/`). All physics and vehicle logic.
+* **Presentation: Unreal Engine 5** (`unreal/OpenRoad/`). Rendering,
+  terrain and prop visuals, cameras, HUD/menus, procedural audio and input.
+* **Bridge: a plain C ABI.** The Go core is built as a shared library
+  (`-buildmode=c-shared`). A small UE5 C++ plugin loads it at runtime.
+  Unreal does not run Go code itself; the plugin's C++ only forwards inputs
+  and reads back simulation state.
+
+```
+┌──────────────── Unreal Engine 5 (C++) ─────────────────┐
+│ GameMode → WorldActor (steps sim, builds terrain/props)  │
+│ PlayerController (input, menu) → VehiclePawn (mesh from  │
+│ simulated nodes, wheels, 4 cameras, synth audio) → HUD   │
+└───────────────┬─────────────────────────────────────────┘
+                │ openroad.h  (C ABI, POD structs, caller-owned buffers)
+┌───────────────▼──────────── libopenroad (Go) ────────────┐
+│ world      fixed 2000 Hz stepping, parallel islands      │
+│ vehicle    assembly, steering, ABS/TCS, damage model     │
+│ softbody   nodes/beams, plasticity, fracture, contact    │
+│ tire       combined-slip magic formula + bristle model   │
+│ powertrain engine, clutch, gearbox, open/locked/LSD diffs│
+│ env        heightfield, surfaces, props, maps            │
+└──────────────────────────────────────────────────────────┘
+```
+
+## Physics overview
+
+| System | Implementation |
+|---|---|
+| Soft body | ~100–130 point masses and 600–850 beams per vehicle, generated procedurally from a body shape. Beams have stiffness, **implicit** damping (stable at any damping value), a plastic yield force with strain hardening (metal stays bent), and break by force or by tearing. Crumple zones, a stronger safety cell, breakable bumper mounts, and engine and radiator nodes are all built in. |
+| Integration | Symplectic Euler at 2000 Hz. |
+| Suspension | Each wheel has a real travel degree of freedom with its own unsprung mass: spring with preload, separate bump and rebound damping with a digressive knee, progressive bump stops, and anti-roll bars. Two geometries: **independent** (camber gain) and **solid axle** (both wheels tilt together). The wheel mounts to a small cluster of chassis nodes. Its orientation comes from a shape-matched frame of that cluster, so a bent chassis really misaligns the wheel. |
+| Tires | Normalized magic-formula curve with a friction ellipse for combined slip, load sensitivity, camber loss, rolling resistance, and surface-specific grip, peak slip and falloff. Off-road tires grip better on loose ground. A bristle (brush) model takes over at low speed so parked cars hold on slopes. |
+| Surfaces | Asphalt, concrete, dirt, gravel, grass, mud and sand. Grip, slip behavior and rolling resistance differ per surface. Loose surfaces add small-scale bumps that the suspension feels. |
+| Powertrain | Torque curve, engine friction and braking, idle controller, rev limiter, launch clutch or converter creep, manual and automatic gearboxes with a shift schedule, and FWD/RWD/AWD with open, locked or torque-sensing LSD differentials (front, rear and center). Clutch, diffs and brakes are solved as clamped velocity constraints, so the driveline stays stable even locked in first gear. |
+| Damage | Per-part plastic work and broken beams cover 16 parts (bumpers, hood, trunk, roof, four doors, fenders, quarters, frame, engine, radiator). Wheel corners track bent arms (toe/camber), spring and damper damage, flats and collapse. A damaged radiator leaks coolant, the engine overheats, loses power and misfires, and can eventually seize. Engine-bay intrusion damages the engine directly. |
+| Collisions | Nodes collide with the terrain and static props (boxes, ramps, walls, trees, poles). Vehicles collide with each other via nodes against skin triangles plus volumetric node spheres. |
+| Multithreading | Each frame, vehicles that can't touch are split into islands. Each island runs all its substeps on its own goroutine, so there is no per-substep barrier. The results are bit-identical to stepping each vehicle alone. |
+
+### Vehicles
+
+| Id | Vehicle | Character |
+|---|---|---|
+| `sedan` | Meridian 2.8 Sedan | 1980s family car: soft, lots of roll, RWD, solid rear axle, 4-speed auto |
+| `sports` | Vanta GT | 300 kW coupe: stiff, wide tires, LSD, downforce, light structure |
+| `pickup` | Hauler 1500 | V8, body-on-frame (strong), leaf-sprung solid rear axle, open bed |
+| `suv` | Ridgeback 4x4 | Solid axles with 30 cm travel, AWD with LSD center and rear, mud tires |
+| `van` | Courier Van | FWD diesel, tall, rolls a lot, thin panels |
+| `sparrow` | Sparrow Microtruck | Three-wheel cab-over microtruck: 650 kg, 0.66 L twin, one front wheel; agile, twitchy and tippy |
+
+The **Sparrow** is a light three-wheeler. Its single front wheel is
+simulated as two narrow wheels a few centimetres apart, so the existing
+suspension, driveline, damage and grab systems work unchanged. It leans
+hard and can tip over. With *Speed-sensitive steering* on (the default),
+steering lock is also capped at about 0.42 g of cornering. That keeps it on
+its wheels at any speed: it leans and briefly lifts a wheel on turn-in.
+Switch the assist off and a hard swerve at 40 km/h rolls it over. A
+secret mission unlocks a permanent tuned version: wide-track rear axle,
+stickier tyres, firmer springs and sharper steering.
+
+Measured with `orsim` on the proving ground (asphalt, assists on):
+
+| | 0–100 km/h | 100–0 km/h (ABS) | Max lateral (r=22 m) |
+|---|---|---|---|
+| Sedan | 9.2 s | 37.9 m | 0.94 g |
+| Sports | 5.7 s | 33.1 m | 1.06 g |
+| Pickup | 8.3 s | 42.0 m | 0.81 g |
+| SUV | 9.0 s | 45.0 m | 0.75 g |
+| Van | 12.4 s | 41.7 m | 0.79 g |
+
+### Maps
+
+* **`proving_ground`**: compact test map (the prototype). Asphalt pad with
+  a table-top jump, a drop kicker, a platform with ramps, speed bumps, a
+  washboard, an articulation course, curbs, a crash wall, offset barriers,
+  a pole and an angled wall, plus strips of every surface type.
+* **`valley`**: 1 km × 1 km open world. Rolling hills and a big ridge, an
+  asphalt ring road (grade-limited to 10%), dirt and gravel tracks, a
+  forest of ~2500 trees, an industrial estate with warehouses, containers
+  and a loading dock, a parking lot, a small town, a muddy lowland, a sand
+  patch, and the proving ground at the center.
+
+## Play it in your browser (no Unreal needed)
+
+```sh
+./play.sh                              # proving ground, sedan
+./play.sh -map valley -vehicle suv     # open world
+```
+
+This starts the Go simulation and opens `http://localhost:8080`. The
+browser renders the world with WebGL and sends your controls to Go. You only
+need Go installed; there is no C++ and nothing else to download. Press
+**Ctrl+C** in the terminal to quit. (Code: `sim/cmd/orplay`.)
+
+### What's in the sandbox
+
+* **Detachable parts:** doors, hood, trunk, tailgate or hatch, bumpers, grille,
+  headlights, taillights, mirrors, plates, exhaust, extras (spoiler, spare
+  wheel, bull bar, roof rack, sport bar) and the wheels. Each one is its own
+  node/beam assembly with breakable fasteners. When a crash breaks them, the
+  piece becomes an independent body that falls, bounces and collides.
+* **Five unique interiors and grilles.** The cockpit camera has a live
+  steering wheel, gauges and pedals, and the glass is translucent.
+* **Nine maps**, including a 2 km open world with a city, forest, village,
+  rivers and bridges, ponds, hills, an airstrip and hidden spots. Every map
+  except the proving ground hides the secret achievement "Reach the End of
+  the World" at its edge barrier.
+* **Crash test dummies:** press **M** to spawn a ragdoll dummy (up to 12).
+* **Dummies in the seat:** press **V** to put the same dummy in your
+  vehicle's driver's seat, and **V** again to take it out. **Shift+V** fills
+  the next free seat (passenger, then the rear seats on four-door cars with
+  room for legs). Each dummy is posed from that vehicle's own seat, wheel
+  and pedal geometry, and scaled to fit the cabin (from 0.73× in the low
+  sports car to full size in the pickup, SUV and van). A belt-like spring
+  holds the pelvis and chest; weaker springs hold the head and limbs. It
+  stays seated through driving, cornering and jumps, and in a crash the
+  head and arms are thrown forward before it settles back. It moves with
+  the car's structure (it follows the seat even when the body bends),
+  doesn't collide with its own car's skin, and is removed with the car.
+* **Day and night:** a full day lasts 24 real minutes. Set the time in
+  the menu (*Simulation → Time of day*). At night, headlights and street
+  lamps light the world.
+* **Secrets:** three hidden missions in the open world. Nothing marks them
+  on the map. The menu's *Secrets* section shows only a riddle for each one
+  until you find it. Five secret achievements stay hidden as "???" until
+  unlocked, and their names are not even sent to the client.
+* **Forest of the Forgotten** (map `forgotten_forest`): endless night and
+  thick fog. You arrive in the Ridgeback. Press **Enter** to get out and
+  walk (WASD, Shift to run, drag the mouse to look, a weak hand torch).
+  Five abandoned cars wait in the clearings:
+  * **Approached on foot:** they are only wrecks. Their lights flicker,
+    they creak, and the screen edges darken. Nothing attacks.
+  * **Climbing in:** press **Enter** at the door. Sit in the cold, silent
+    car. Once per visit, after a few seconds, there is a 17.5% chance the
+    engine starts by itself. After a try, that car stays cold for 40 s.
+  * **A car that starts** runs on borrowed time (75 s), then dies again.
+    From then on you can repair it: stop and hold **B** inside it or next
+    to it. Its condition rises a few percent per second. At 35% the major
+    body damage is mended.
+  * **At 50% it is bound:** it always starts and has no time limit. It is
+    saved and waits for you in later sessions as an alternative to the
+    Ridgeback, but it never feels right. It is down on power, misfires,
+    the steering pulls by itself, and the engine sometimes falters.
+
+  Vehicle switching, teleporting and parking are disabled in this mode,
+  and ghost cars can't be recovered or respawned: they must be repaired
+  by hand.
+* **FPS counter:** a real measured frame rate. Toggle it with **F** or in
+  the menu.
+* **Interaction mode (O, browser client):** press **O**, point at a vehicle
+  and hold the left mouse button to grab what is under the cursor:
+  * a bolt-on part (door, hood, trunk, bumper, mirror, light, grille, plate,
+    exhaust or extra), highlighted in yellow;
+  * a wheel;
+  * a loose part or a dummy;
+  * the whole vehicle, by holding **Shift**.
+
+  Moving the mouse moves the hand, the mouse wheel changes the distance and
+  **Q/E** rotate the held object. Releasing the button drops it. Everything
+  is driven by spring forces, never teleporting, so mass and inertia matter
+  and held objects swing. Pull a part hard enough and its fasteners shear,
+  after which you keep holding the torn-off piece. Pull strength (0.5–10×)
+  is set with **[ ]** or the menu slider. Every key is rebindable in the
+  menu under *Controls*, and the choice is saved in the browser. A panel
+  shows what is under the cursor, what is held, its mass and the pull force.
+
+<details><summary>Spoilers: the secret missions</summary>
+
+| Mission | How to find it | Goal | Reward |
+|---|---|---|---|
+| Night Courier | At night, a contact waits in the far east corner of the industrial estate. Stop next to them. | Take the package to a downtown back street within 5 minutes. Avoid main roads (highways and avenues; crossing one is fine). Don't let damage rise more than 20%. | *Midnight Courier* paint (navy with a cyan underglow at night). **Night Owl** achievement if you take no damage. |
+| The Sparrow Challenge | Drive the Sparrow 10 km. A feather then appears at an alley mouth on the south edge of downtown, visible only from the Sparrow. | Alley weave, ramp onto the garage roofs, plank bridge, ramp down, in 34 s, Sparrow only. | Permanent Sparrow upgrade and the **Bird of Prey** achievement. |
+| Ghost Ride | At night, drive east on the western highway at over 130 km/h. A faint gate appears on the road. | Beat the ghost to the city: 23.5 s with one hidden checkpoint. Well driven, the sports car makes it with about a second to spare. | *Spectral Flames* exhaust and the **Invisible Driver** achievement. |
+
+Other achievements: **Sparrow Enthusiast** (drive the Sparrow 50 km) and
+**Secret Hunter** (complete all three missions). Progress is saved in
+`progress.json` next to `achievements.json` in the user config folder.
+Teleporting, recovering or repairing the vehicle, switching vehicle and
+changing map all cancel a running mission. The menu also has an
+*Abandon mission* button.
+
+Each mission is checked by a test in which an autopilot drives the real
+physics through it (`sim/missions/drive_test.go`).
+</details>
+
+## Building
+
+Developer flags for `orplay`:
+* `-profile DIR` keeps achievements and progress in DIR instead of the
+  user config folder.
+* `-dev` enables the `goto` and `launch` test commands.
+
+### 1. Simulation core (Go 1.23+)
+
+```sh
+cd sim
+go test ./...                 # all physics unit/integration tests
+go run ./cmd/orsim -scenario all -vehicle all   # scripted test drives
+go run ./cmd/orsim -scenario crash -vehicle sedan -speed 60 -png crash.png  # wireframe snapshot
+go run ./cmd/orsim -bench 16  # performance
+```
+
+### 2. Shared library and C ABI test
+
+```sh
+scripts/build_lib.sh    # builds build/<Platform>/libopenroad.* and installs it into the UE plugin
+scripts/test_capi.sh    # builds the library and runs a pure-C smoke test against it
+```
+
+macOS and Linux need only Go and a C compiler. **Windows:** cgo needs gcc, so
+run the script from an MSYS2/MinGW-w64 shell. It produces `openroad.dll`,
+which UE loads at runtime (no import library needed).
+
+### 3. Unreal Engine 5 (5.4 or newer)
+
+1. Run `scripts/build_lib.sh` first. The plugin loads the library from
+   `Plugins/OpenRoadSim/Source/ThirdParty/OpenRoadLib/<Platform>/`.
+2. Right-click `unreal/OpenRoad/OpenRoad.uproject` and choose *Generate project
+   files* (or open it directly and let the editor compile the C++ modules).
+3. Press Play. No `.umap` or other binary assets are required. The game mode
+   spawns the world actor, which builds terrain, props, sun, sky and fog
+   from the simulation. To choose the map, place an `OpenRoadWorldActor` in
+   any level and set `MapName`, or switch maps from the in-game menu.
+
+If vehicles or terrain render inside-out on your platform, enter
+`ors.FlipWinding 1` in the console (see "Status" below).
+
+## Controls
+
+| Action | Keyboard | Gamepad |
+|---|---|---|
+| Throttle / brake | W / S (or arrows) | RT / LT |
+| Steer | A / D | Left stick |
+| Handbrake | Space | B |
+| Clutch (manual) | Left Shift | X |
+| Shift up / down | E / Q | RB / LB |
+| Camera: chase, cockpit, hood, free | C (mouse to look) | Back button, right stick |
+| Free camera | WASD, Q/E, Shift = fast | |
+| Recover upright here / respawn | R / Backspace | Y |
+| Switch vehicle | J (vehicle selection menu) or the Tab menu | |
+| Refuel (hold, stopped at a petrol station pump) | Y | |
+| Get out and walk / get into a vehicle (at its door) | Enter (stop first); on foot: WASD, Shift to run, mouse to look | |
+| Hitch / unhitch the trailer (trucks) | K | |
+| Emergency lights (fire engine) | N | |
+| Lighting channel (headlights, high beams, rear, interior, dashboard, extra) | U | |
+| Intensity of the selected channel (0 = off, 9 = maximum) | 0–9 (top row or keypad) | |
+| Turn signals left / right (press again to cancel) | Z / X | |
+| Horn (hold) | H | |
+| Ignition on / off | I | |
+| Park a crash target 15 m ahead | G | |
+| Auto/manual gearbox, diff lock | T, L | |
+| Pause physics | P | |
+| Interaction mode: grab / pull / carry (browser) | O, left mouse, wheel, Q/E, Shift = whole vehicle, [ ] strength | |
+| Menu (vehicles, maps, teleport, cameras, settings) | Tab / M / Esc | Start |
+| Toggle help | F1 | |
+
+**Fuel.** Every vehicle has a petrol or diesel tank sized to it: about
+30 L for the Sparrow, 60 L for a family car and over 200 L for trucks.
+The engine burns fuel according to the power it makes. Idling costs about
+1 L/h, the Meridian sedan cruises at roughly 9 L/100 km, and flat out it
+burns 40+ L/h. The dashboard shows a fuel gauge, the current consumption
+and a flashing low-fuel warning. Cars with a spare gauge on the cluster
+show the fuel needle in the cockpit too.
+
+When fuel is low, the HUD points to the nearest petrol station and gives
+its distance. Near empty the engine sputters, and an empty tank stops it.
+
+Every map except the Forest of the Forgotten has petrol stations beside
+its roads. Stop at a pump and hold **Y** to fill up at 1.5 L/s.
+
+Recovering the car (R) does not refill the tank; the menu (Tab → Fuel)
+has an emergency delivery of 15 L. Fuel use can be set to off, realistic
+or fast (5×). Traffic cars never run dry.
+
+**Customization.** In the J menu, every vehicle opens a full-screen
+customizer before you drive it. It has a large 3D preview you can drag to
+rotate and scroll to zoom, the specifications, and the parts in four tabs:
+* Mechanical: engine tunes and swaps, gearbox, chassis, suspension,
+  drivetrain, wheels and tyres, exhaust
+* Body: bumpers, hood, doors, headlights, taillights, spoiler, mirrors,
+  body kit, rear body
+* Interior: seats, dashboard, roll cage
+* Equipment: roof accessories and cargo
+
+Each vehicle only offers the parts that suit it. Every part changes the
+real vehicle and its physics: power, weight, gearing, ride height, grip,
+downforce, part strength. Bolt-on parts are detachable in crashes. Parts
+that need another part first are greyed out (✕) with the reason.
+
+Save as many configurations per vehicle as you like, and create, update,
+rename, duplicate, delete and load them. They are kept in the browser and
+survive restarts.
+
+**Kestrel Tora** is a 1990s Japanese compact family in four bodies on one
+platform:
+* **Hatchback:** 3 doors.
+* **Wagon:** 5 doors, long roof.
+* **Pickup:** 2 doors, a separate open bed with a detachable tailgate, a
+  leaf-sprung rear axle and RWD. Its cargo options include a 350 kg
+  strapped payload that loads the rear suspension and can break loose in
+  a crash.
+* **Off-road:** a lifted short-wheelbase 4x4 with solid axles and
+  all-terrain tyres.
+
+**On foot.** On any map, stop and press **Enter** to get out. Walk with
+WASD (Shift to run) and look around with the mouse. Walk up to any
+vehicle's door and press Enter to drive it: the one you left, a parked car,
+or a traffic car, which its driver then gives up to you. Choosing a vehicle
+in a menu while on foot puts it in front of you and you get in.
+
+**Traffic.** Turn it on in the menu (Tab → TRAFFIC). It is off by default.
+
+Settings, saved in the browser:
+* on/off
+* density (low, medium, high, very high)
+* maximum vehicles (1–24, default 10)
+* vehicle variety: cars only; cars, vans and pickups; or everything,
+  including trucks, buses and sports cars
+* speed (slow, normal, fast)
+* respawning
+
+Traffic cars are normal soft-body vehicles: they deform, shed parts and
+take engine and wheel damage. Their drivers only work the controls.
+Drivers:
+* follow the road network: lanes, speed limits, curves and gradients,
+  adjusted to the surface's grip
+* keep a safe gap to anything ahead, the player included
+* stop at red lights and give way at junctions
+* turn at intersections and overtake on multi-lane roads
+* back out when stuck and stop after a crash
+* keep driving if a crashed car still works; a wreck stays where it is
+
+To save CPU, cars only exist near the player. The nearest few are fully
+simulated; undamaged cars far away glide along their lanes and switch back
+to full physics as they approach. Cars leaving the area, out-of-sight
+wrecks and hopelessly stuck cars are replaced.
+
+New vehicles appear mostly in traffic but can all be driven:
+* Pico 1.3 Hatchback
+* Meridian 2.8 Estate
+* Metrolink City Bus
+
+**New maps,** grouped by category in the menu:
+* **Metro City** (city driving): downtown, midtown, suburbs, an
+  industrial district and an expressway.
+* **Highway:** a 9 km three-lane motorway loop with slip roads, a town and
+  a service area.
+* **Drag strip:** quarter- and half-mile lanes, Christmas tree, timing
+  boards and a return road.
+* **Drift park:** skid pad with clipping points, a 2 km drift loop with
+  tyre walls, and a figure-eight.
+* **Rally stages:** gravel, tarmac, forest-dirt and mud stages, with a
+  service park.
+* **Circuit:** a 4 km track with pit lane, garages, starting grid, kerbs
+  and grandstands.
+* **Badlands** (off-road): trails, a canyon, mud flats, dunes and a river
+  ford.
+
+Every map now has painted lane lines. City avenue crossings have working
+traffic lights, zebra crossings and stop lines.
+
+**Kestrel KX.** Kestrel is a fictional Japanese maker. Its KX sports
+coupe comes in two generations, the last two cards in the J menu:
+
+* **KX Classic** (1989–1996): wedge coupe with pop-up headlights.
+* **KX Modern** (2002–2009): fixed projector or LED headlights.
+
+Clicking either opens a full-screen showroom. Drag the 3D preview to rotate
+it, scroll to zoom, and press Esc to go back. The showroom has nine
+configurations: Stock, Street, Sport, Drift, Track, Rally, Drag, Off-road
+and Custom.
+
+Change any part and it becomes a custom build. Each generation has these
+part slots:
+* engine
+* chassis (standard, widebody, lightweight, reinforced)
+* rear body
+* front bumper
+* headlights
+* spoiler
+* hood
+* suspension
+* gearbox
+* drivetrain (open, limited-slip or welded rear diff, or AWD)
+* wheels and tyres
+* interior (buckets, half or full cage)
+* extra lights
+
+Each option changes the real vehicle: torque curve and mass, the
+soft-body shape, springs, dampers, anti-roll bars, ride height, steering
+lock, gear ratios, differentials, tyre size and grip, downforce and drag,
+and the bolt-on parts. Parts that don't fit together are greyed out with
+the reason, and the server refuses incompatible builds. Every
+configuration is a normal soft-body vehicle: it deforms, sheds parts, and
+takes engine and wheel damage.
+
+**Lighting.** There are six channels, each with an intensity from 0 (off)
+to 9:
+* headlights
+* high beams
+* rear lights (brake lights are always brighter)
+* interior light
+* dashboard
+* extra lights (fog lamps, light pods, light bars)
+
+The number keys **0–9** (top row or keypad) set the selected channel's
+intensity: 0 switches it off, 9 is maximum. The headlights are selected
+at first; **U** moves to the next channel the vehicle has, wrapping round.
+Number keys don't switch vehicles: use the J or Tab menu.
+
+The KX Classic's pop-up pods swing up when the headlights or high beams
+are on. They light the road only once fully raised, and they come off with
+the lamp units in a crash.
+
+**Trucks and the trailer.** Three of the vehicles are trucks:
+* **Brennan C75 Box Truck** (cab-over): the cab sits over the engine and the
+  front axle, with a flat front and a 5 m cargo box.
+* **Ironside 9000 Flatbed** (conventional): the engine sits under a long
+  hood, with a dropside bed behind the cab.
+* **Sentinel Fire Engine**: a cab-over crew cab for six, equipment lockers,
+  a pump panel, a roof ladder, a hose reel and emergency lights (**N**).
+
+All three are built by the same soft-body generator as the cars. They are
+heavy (7.5–12.5 t), and their steering limits cornering force so they don't
+tip over. Each has a tow hitch behind its frame.
+
+The **Tandem Dropside Trailer** is spawned separately: from the J menu (the
+last card) or from the Tab menu. It parks behind you, standing on its jockey
+wheel with its parking brake on. It has its own body, two axles with
+suspension, collisions and damage.
+
+Reverse a truck until the hitch is within a metre of the trailer's
+coupling eye and press **K**: the eye is drawn onto the hitch and held by a
+ball joint. The trailer then pulls, pushes, turns and articulates with the
+truck, brakes when the truck brakes, and its lamps flash with the truck's
+turn signals. Press **K** again to unhitch it.
+
+Cars cannot hitch the trailer. A hard enough crash tears the trailer off the
+hitch. Recovering the truck (R) leaves the trailer where it stands.
+
+**Vehicle selection (J)** shows every vehicle with a rendered preview and
+its engine, power, drivetrain and weight. Choose with the arrow keys (or
+A/D, W/S, or the mouse) and press Enter or click to drive it here; J or Esc
+closes the menu. **Turn signals** flash amber at the corners of the head-
+and taillights, with a ticking relay and green arrows on the HUD and on the
+cockpit's instrument cluster. Each vehicle has its own **horn**. With the
+**ignition** off the engine stops and cannot run at any throttle; switching
+it back on cranks the starter. Recovering (R) keeps the key where it is.
+**Engines:** every vehicle has its own engine under the hood: a straight-six
+(Meridian, Ridgeback), a V8 with a chrome air cleaner (Hauler), a twin-turbo
+V6 with intercooler (Vanta GT), a transverse turbodiesel (Courier Van) and,
+on the cab-over Sparrow, a small twin under the bed. Each sits with its
+radiator, fan, battery, coolant tank, brake booster and air box. Tear the
+hood off (interaction mode, or a crash) to see it. The engine rides on the
+engine's physics nodes, so a hard frontal crash shoves it back, and the fan
+turns with the engine and stops when the ignition is off.
+
+H used to toggle the help panel (now F1 only) and X used to repair ghost
+cars in Forest mode (now B); both can be rebound in the menu.
+
+With the automatic gearbox, hold the brake at a standstill to engage
+reverse (the brake pedal then works as the throttle). The menu also has a
+time-scale slider for slow-motion crashes.
+
+## Repository layout
+
+```
+sim/                    Go module openroad/sim
+  mathx/                vectors, quaternions, rotation extraction
+  softbody/             node/beam solver, plasticity, fracture, contact
+  tire/                 tire force model
+  powertrain/           engine, clutch, gearbox, differentials
+  env/                  terrain, surfaces, props, map generators
+  vehicle/              body generator, wheels/suspension, vehicle defs, damage
+  world/                world stepping, islands, vehicle-vehicle contact
+  capi/                 C ABI (openroad.h) + cgo exports + C smoke test
+  cmd/orsim/            headless scenarios, benchmark, PNG snapshots
+unreal/OpenRoad/        UE5 project
+  Plugins/OpenRoadSim/  bridge plugin: library loader, world actor, vehicle
+                        pawn, controller, Slate HUD/menu, synth audio
+scripts/                build_lib.sh, test_capi.sh
+```
+
+## Status
+
+**Verified on this machine** (macOS, Apple M4, Go 1.27):
+
+* `go test -race ./...` passes. That covers the math; soft-body free fall,
+  resting, plastic crush, fracture and contact; tire curves and slope
+  holding; driveline locking, open/locked/LSD diffs, brakes and auto
+  shifting; terrain, ramps, collisions and road grades; all five vehicles
+  settling at ride height; acceleration, ABS vs locked braking, surface
+  braking, body roll, drivetrain layouts, frontal crash deformation, severe
+  crash engine and radiator damage, toe damage pulling the car, washboard
+  and jump stability, reset; and the world tests (spawn/step caps,
+  vehicle-to-vehicle crash with momentum conservation, parallel islands
+  identical to solo runs, time scale and pause).
+* The C ABI works from pure C (`scripts/test_capi.sh`), and the plugin's
+  dynamic-binding table resolves all 31 exports against the real library.
+* Performance: one vehicle runs at about 21× real time, and 16 vehicles at
+  about 3.6× real time (2000 Hz physics, 10 cores).
+
+**Not verified:** the Unreal C++ (plugin, pawn, HUD, audio, world
+actor). Unreal Engine is not installed on the development machine, so that
+code has never been compiled or run. It targets the UE 5.4 API and was
+written carefully, but expect to fix some compile errors on first build.
+The triangle winding convention after the left-handed mirror is a
+reasoned default; `ors.FlipWinding` flips it if needed.
+
+**Known limitations / next steps**
+
+* No body self-collision. A node can only collide with the world and with
+  other vehicles.
+* Wheels are rigid discs on deformable mounts. The tire itself is not a
+  node/beam structure.
+* Doors bend but don't open or detach. Bumpers can tear off.
+* Vehicle visuals are flat-shaded panels built from the physics skin. A
+  production version would skin a detailed mesh to the nodes ("flexbody").
+* Props are static. There are no movable cones or barrels yet.

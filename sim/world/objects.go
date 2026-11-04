@@ -1,0 +1,318 @@
+package world
+
+import (
+	"math"
+
+	. "openroad/sim/mathx"
+	"openroad/sim/ragdoll"
+	"openroad/sim/softbody"
+	"openroad/sim/vehicle"
+)
+
+// Limits protect performance: the oldest objects are removed first.
+const (
+	MaxDebris  = 80
+	MaxDummies = 12
+)
+
+// Debris is a part that came off a vehicle: an independent soft body.
+type Debris struct {
+	ID     int32
+	Owner  int32  // vehicle it came from
+	Def    string // vehicle definition (for its mesh)
+	Name   string
+	Orig   []int32 // original vehicle node index of each node
+	Wheel  *vehicle.WheelPiece
+	Body   *softbody.Body
+	asleep bool
+	still  float64
+	age    float64
+	// separated becomes true once the piece has left its vehicle's bounds
+	// (after the ghost time); only then does it collide with its own wreck.
+	separated bool
+}
+
+// ghostTime is how long a freshly detached piece ignores its own vehicle
+// and sibling pieces, so parts that were intertwined inside the car can
+// separate without being blasted apart by contact forces.
+const ghostTime = 1.0
+
+// Asleep reports whether the piece has come to rest (not simulated).
+func (d *Debris) Asleep() bool { return d.asleep }
+
+// Dummy is a crash test dummy ragdoll, standing free or seated in a vehicle.
+type Dummy struct {
+	ID     int32
+	Body   *softbody.Body
+	Seat   *Occupant // nil when not in a vehicle
+	asleep bool
+	still  float64
+}
+
+// Event is something the game layer may want to show.
+type Event struct {
+	Kind    string // "detach", "exploded"
+	Vehicle int32
+	Name    string
+}
+
+// Debris returns the current debris (callers must not mutate concurrently with Step).
+func (w *World) Debris() []*Debris {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]*Debris(nil), w.debris...)
+}
+
+// Dummies returns the current dummies.
+func (w *World) Dummies() []*Dummy {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]*Dummy(nil), w.dummies...)
+}
+
+// TakeEvents returns and clears pending events.
+func (w *World) TakeEvents() []Event {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	e := w.events
+	w.events = nil
+	return e
+}
+
+// SpawnDummy places a standing crash test dummy at pos (ground height is
+// found automatically). The oldest dummy is removed beyond MaxDummies.
+func (w *World) SpawnDummy(pos Vec3, yaw float64) int32 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	pos.Z = w.Env.Ground(pos.Add(V(0, 0, 3))).Point.Z
+	w.nextObj++
+	w.dummies = append(w.dummies, &Dummy{ID: w.nextObj, Body: ragdoll.New(pos, yaw)})
+	if len(w.dummies) > MaxDummies {
+		w.dummies = w.dummies[1:]
+	}
+	return w.nextObj
+}
+
+// ClearDummies removes all dummies.
+func (w *World) ClearDummies() {
+	w.mu.Lock()
+	w.dummies = nil
+	w.mu.Unlock()
+}
+
+// ClearDebris removes all debris.
+func (w *World) ClearDebris() {
+	w.mu.Lock()
+	w.debris = nil
+	w.mu.Unlock()
+}
+
+func (w *World) removeDebrisOf(owner int32) {
+	out := w.debris[:0]
+	for _, d := range w.debris {
+		if d.Owner != owner {
+			out = append(out, d)
+		}
+	}
+	w.debris = out
+}
+
+// afterStep runs on the stepping goroutine after all islands finished:
+// collects detached parts, sleeps resting objects, recovers blow-ups.
+func (w *World) afterStep(span float64) {
+	for _, v := range w.vehicles {
+		if vs := w.sleepOf(v); vs.kinematic {
+			continue
+		} else if idle(v) && !(w.grab != nil && w.grab.ID == v.ID && (w.grab.Kind == GrabVehicle || w.grab.Kind == GrabPart || w.grab.Kind == GrabWheel)) {
+			sleepCheck(v.Body, &vs.still, &vs.asleep, span)
+		} else {
+			vs.wake()
+		}
+		for _, p := range v.TakeDetached() {
+			w.nextObj++
+			d := &Debris{ID: w.nextObj, Owner: v.ID, Def: v.Def.ID,
+				Name: p.Name, Orig: p.Orig, Wheel: p.Wheel, Body: p.Body}
+			w.debris = append(w.debris, d)
+			w.events = append(w.events, Event{Kind: "detach", Vehicle: v.ID, Name: p.Name})
+			if w.grab != nil && w.grab.Kind == GrabWheel {
+				w.retargetGrab(v, d, [4]string{"wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"}[w.grab.Wheel%4])
+			} else {
+				w.retargetGrab(v, d, "")
+			}
+		}
+		if v.Exploded || !v.Body.Finite() {
+			// Numerical blow-up: repair the vehicle rather than let it
+			// poison the simulation.
+			v.Exploded = true
+			v.Reset(w.Env, false)
+			w.removeDebrisOf(v.ID)
+			w.events = append(w.events, Event{Kind: "exploded", Vehicle: v.ID})
+		}
+	}
+	if len(w.debris) > MaxDebris {
+		w.debris = w.debris[len(w.debris)-MaxDebris:]
+	}
+	// Drop a grab whose object no longer exists.
+	if g := w.grab; g != nil {
+		alive := false
+		switch g.Kind {
+		case GrabDebris:
+			alive = w.findDebris(g.ID) != nil
+		case GrabDummy:
+			alive = w.findDummy(g.ID) != nil
+		default:
+			alive = w.find(g.ID) != nil
+		}
+		if !alive {
+			w.grab = nil
+		}
+	}
+	owners := map[int32]*vehicle.Vehicle{}
+	for _, v := range w.vehicles {
+		owners[v.ID] = v
+	}
+	keepD := w.debris[:0]
+	for _, d := range w.debris {
+		d.age += span
+		if !d.separated && d.age > ghostTime {
+			if o := owners[d.Owner]; o == nil || !aabbOverlap(d.Body, o.Body) {
+				d.separated = true
+			}
+		}
+		if !d.Body.Finite() {
+			continue
+		}
+		sleepCheck(d.Body, &d.still, &d.asleep, span)
+		keepD = append(keepD, d)
+	}
+	w.debris = keepD
+	keepM := w.dummies[:0]
+	for _, d := range w.dummies {
+		if !d.Body.Finite() {
+			continue
+		}
+		if o := d.Seat; o != nil { // a seated dummy sleeps and wakes with its car
+			if v := w.find(o.Vehicle); v != nil {
+				if _, ok := o.xform(v.Body); !ok {
+					d.Seat = nil // the seat's mounting was torn off: thrown free
+					sleepCheck(d.Body, &d.still, &d.asleep, span)
+					keepM = append(keepM, d)
+					continue
+				}
+				d.asleep, d.still = w.sleepOf(v).asleep, 0
+				keepM = append(keepM, d)
+				continue
+			}
+			d.Seat = nil // its car is gone: it's just a ragdoll now
+		}
+		sleepCheck(d.Body, &d.still, &d.asleep, span)
+		keepM = append(keepM, d)
+	}
+	w.dummies = keepM
+}
+
+// sleepCheck puts a body to sleep after it has been nearly still for 1.5 s.
+func sleepCheck(b *softbody.Body, still *float64, asleep *bool, span float64) {
+	if *asleep {
+		return
+	}
+	maxV := 0.0
+	for i := range b.Nodes {
+		if !b.Nodes[i].Disabled {
+			maxV = math.Max(maxV, b.Nodes[i].Vel.LenSq())
+		}
+	}
+	// Judge by whole-body motion; a single jittering contact node (e.g.
+	// pressed under a wreck) must not keep a resting piece awake.
+	if b.AverageVelocity().Len() < 0.05 && maxV < 1 {
+		*still += span
+	} else {
+		*still = 0
+	}
+	if *still > 1.5 {
+		*asleep = true
+		for i := range b.Nodes {
+			b.Nodes[i].Vel = Vec3{}
+		}
+	}
+}
+
+func aabbOverlap(a, b *softbody.Body) bool {
+	amin, amax := a.AABB()
+	bmin, bmax := b.AABB()
+	return amin.X <= bmax.X && bmin.X <= amax.X && amin.Y <= bmax.Y && bmin.Y <= amax.Y &&
+		amin.Z <= bmax.Z && bmin.Z <= amax.Z
+}
+
+// vehicleSleep lets parked vehicles stop being simulated: a vehicle with no
+// driver input that has been still for a moment sleeps until someone
+// drives it, grabs it, resets it or something awake touches it.
+type vehicleSleep struct {
+	asleep bool
+	still  float64
+	// kinematic: moved by its owner (distant traffic), never simulated
+	// until switched back.
+	kinematic bool
+}
+
+func (s *vehicleSleep) wake() {
+	if !s.kinematic {
+		s.asleep, s.still = false, 0
+	}
+}
+
+// SetKinematic takes a vehicle out of the simulation (on) so its owner can
+// move it with Vehicle.Glide, or puts it back (off).
+func (w *World) SetKinematic(id int32, on bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if v := w.find(id); v != nil {
+		s := w.sleepOf(v)
+		s.kinematic = on
+		if on {
+			s.asleep = true
+		} else {
+			s.wake()
+		}
+	}
+}
+
+func (w *World) sleepOf(v *vehicle.Vehicle) *vehicleSleep {
+	if w.vsleep == nil {
+		w.vsleep = map[*vehicle.Vehicle]*vehicleSleep{}
+	}
+	s := w.vsleep[v]
+	if s == nil {
+		s = &vehicleSleep{}
+		w.vsleep[v] = s
+	}
+	return s
+}
+
+// idle reports whether nobody is driving the vehicle (the handbrake may be on).
+func idle(v *vehicle.Vehicle) bool {
+	in := v.Input
+	return in.Throttle < 0.01 && in.Brake < 0.01 && math.Abs(in.Steer) < 0.01 && !v.EngineSettling()
+}
+
+// wakeDriven wakes sleeping vehicles that are being driven or were set
+// moving from outside (e.g. Launch).
+func (w *World) wakeDriven() {
+	for _, v := range w.vehicles {
+		s := w.sleepOf(v)
+		if s.asleep && (!idle(v) || v.Body.AverageVelocity().Len() > 0.05) {
+			s.wake()
+		}
+	}
+}
+
+// VehicleAsleep reports whether a vehicle is currently sleeping.
+func (w *World) VehicleAsleep(id int32) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if v := w.find(id); v != nil {
+		s := w.sleepOf(v)
+		return s.asleep && !s.kinematic // a kinematic vehicle still moves
+	}
+	return false
+}

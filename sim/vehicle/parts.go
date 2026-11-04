@@ -1,0 +1,68 @@
+// Package vehicle assembles a complete drivable vehicle: a soft-body
+// chassis, wheels with suspension and tires, a powertrain, steering,
+// aerodynamics, driver assists and the damage model.
+package vehicle
+
+// Part identifies a body part for damage reporting.
+type Part int
+
+const (
+	PartFrame Part = iota
+	PartFrontBumper
+	PartRearBumper
+	PartHood
+	PartTrunk // trunk lid, tailgate, hatch or bed
+	PartRoof
+	PartDoorFL
+	PartDoorFR
+	PartDoorRL
+	PartDoorRR
+	PartFenderFL
+	PartFenderFR
+	PartQuarterRL
+	PartQuarterRR
+	PartEngine
+	PartRadiator
+	PartGrille
+	PartHeadlightL
+	PartHeadlightR
+	PartTaillightL
+	PartTaillightR
+	PartMirrorL
+	PartMirrorR
+	PartPlateFront
+	PartPlateRear
+	PartExhaust
+	PartExtra // spoiler, spare wheel, roof rack, bull bar (vehicle specific)
+	NumParts
+)
+
+var partNames = [NumParts]string{
+	"frame", "front_bumper", "rear_bumper", "hood", "trunk", "roof",
+	"door_fl", "door_fr", "door_rl", "door_rr",
+	"fender_fl", "fender_fr", "quarter_rl", "quarter_rr",
+	"engine", "radiator", "grille", "headlight_l", "headlight_r",
+	"taillight_l", "taillight_r", "mirror_l", "mirror_r",
+	"plate_front", "plate_rear", "exhaust", "extra",
+}
+
+func (p Part) String() string { return partNames[p] }
+
+// PartNames returns all part names in index order.
+func PartNames() []string { return partNames[:] }
+
+// Skin materials, for renderers.
+const (
+	MatPaint uint8 = iota
+	MatGlass
+	MatTrim
+	MatUnderbody
+	MatHeadlight
+	MatTaillight
+	MatInterior  // interior trim / door openings revealed when panels are lost
+	MatEngineBay // under the hood
+	// MatBayDeck is the structural deck over the engine bay, under the hood
+	// panel. It takes part in collisions like any skin, but renderers may
+	// leave it out so the engine shows once the hood is lost.
+	MatBayDeck
+)
