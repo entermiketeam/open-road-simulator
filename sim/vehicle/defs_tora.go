@@ -168,10 +168,10 @@ func (bb *BodyBuild) toraHeadlight(l Look, k kit, p Vec3, ys float64) bool {
 	if l.Headlight != "tora_wedge" {
 		return false
 	}
-	q := QuatFromAxisAngle(V(1, 0, 0), ys*0.12)
-	k.box(p, V(0.025, 0.15, 0.05), q, colBlack, "")
-	k.box(p.Add(V(0.016, ys*0.02, 0.005)), V(0.012, 0.11, 0.035), q, colLens, "emit")
-	k.box(p.Add(V(0.014, -ys*0.135, -0.01)), V(0.012, 0.025, 0.03), q, colAmber, "emit")
+	f := k.slant(p, ys, 0.12)
+	f.box(V(0, 0, 0), V(0.025, 0.15, 0.05), colBlack, "")
+	f.box(V(0.027, -ys*0.02, 0.005), V(0.005, 0.11, 0.035), colLens, "emit")
+	f.box(V(0.027, ys*0.125, -0.01), V(0.005, 0.022, 0.03), colAmber, "emit")
 	return true
 }
 

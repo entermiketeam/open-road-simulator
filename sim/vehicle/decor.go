@@ -13,16 +13,18 @@ import (
 // details follow the deforming structure and fly away with detached parts.
 // Decor has no physics of its own; the physics belongs to its anchor nodes.
 type Decor struct {
-	A   int        `json:"a"`           // anchor index
-	S   string     `json:"s"`           // box | cyl | ring | sphere
-	C   [3]float32 `json:"c"`           // centre (rest coordinates)
-	H   [3]float32 `json:"h"`           // box: half extents; cyl: radius, half length; ring: R, r; sphere: r
-	Q   [4]float32 `json:"q"`           // orientation (w x y z); cyl/ring axis = local Y
-	Col [3]float32 `json:"col"`         // linear RGB
-	M   string     `json:"m,omitempty"` // "" opaque | glass | emit
-	T   string     `json:"t,omitempty"` // animation: steer | needle_rpm | needle_speed | pedal_throttle | pedal_brake | pedal_clutch | signal_l | signal_r | fan
-	P   [3]float32 `json:"p,omitempty"` // animation pivot
-	X   [3]float32 `json:"x,omitempty"` // animation axis
+	A   int        `json:"a"`            // anchor index
+	S   string     `json:"s"`            // box | cyl | ring | sphere
+	C   [3]float32 `json:"c"`            // centre (rest coordinates)
+	H   [3]float32 `json:"h"`            // box: half extents; cyl: radius, half length; ring: R, r; sphere: r
+	Q   [4]float32 `json:"q"`            // orientation (w x y z); cyl/ring axis = local Y
+	Col [3]float32 `json:"col"`          // linear RGB
+	M   string     `json:"m,omitempty"`  // "" opaque | glass | emit
+	T   string     `json:"t,omitempty"`  // animation: steer | needle_rpm | needle_speed | pedal_throttle | pedal_brake | pedal_clutch | signal_l | signal_r | fan
+	P   [3]float32 `json:"p,omitempty"`  // animation pivot
+	X   [3]float32 `json:"x,omitempty"`  // animation axis
+	G   string     `json:"g,omitempty"`  // removable component it belongs to (seats, dashboard, battery...)
+	Pt  bool       `json:"pt,omitempty"` // painted body colour: renderers repaint it with the livery
 }
 
 // Look holds the per-vehicle styling of bolt-on parts and the interior.
@@ -87,6 +89,10 @@ func (bb *BodyBuild) kit(anchor int) kit { return kit{bb, anchor} }
 
 func (k kit) add(d Decor) *Decor {
 	d.A = k.a
+	d.G = k.bb.group
+	if d.M == "" && d.Col == k.bb.paint && k.bb.paint != ([3]float32{}) {
+		d.Pt = true
+	}
 	if d.Q == ([4]float32{}) {
 		d.Q = [4]float32{1, 0, 0, 0}
 	}
@@ -110,6 +116,36 @@ func (k kit) sphere(c Vec3, r float64, col [3]float32, m string) *Decor {
 	return k.add(Decor{S: "sphere", C: f3(c), H: [3]float32{float32(r), 0, 0}, Col: col, M: m})
 }
 
+// lampFrame places the parts of a lamp unit in the unit's own frame: origin
+// p, turned by q (a housing swept back along the body, or slanted). Offsets
+// and axes are local to the lamp (X out of the lens), so lenses, bezels and
+// indicators turn with their housing and always face out of it.
+type lampFrame struct {
+	k kit
+	p Vec3
+	q Quat
+}
+
+// sweep is the lamp frame of a housing swept back towards the body side by
+// angle a (radians; ys is +1 on the left, -1 on the right): its outer end
+// sits further back and its lens faces forward and slightly outward.
+func (k kit) sweep(p Vec3, ys, a float64) lampFrame {
+	return lampFrame{k, p, QuatFromAxisAngle(V(0, 0, 1), ys*a)}
+}
+
+// slant is the frame of a housing whose outer end is raised by angle a.
+func (k kit) slant(p Vec3, ys, a float64) lampFrame {
+	return lampFrame{k, p, QuatFromAxisAngle(V(1, 0, 0), ys*a)}
+}
+
+func (f lampFrame) box(off, h Vec3, col [3]float32, m string) *Decor {
+	return f.k.box(f.p.Add(f.q.Rotate(off)), h, f.q, col, m)
+}
+
+func (f lampFrame) cyl(off, axis Vec3, r, halfLen float64, col [3]float32, m string) *Decor {
+	return f.k.cyl(f.p.Add(f.q.Rotate(off)), f.q.Rotate(axis), r, halfLen, col, m)
+}
+
 // animate tags an item for animation around/along an axis.
 func (d *Decor) animate(tag string, pivot, axis Vec3) {
 	d.T, d.P, d.X = tag, f3(pivot), f3(axis)
@@ -118,7 +154,7 @@ func (d *Decor) animate(tag string, pivot, axis Vec3) {
 // --------------------------------------------------------------- grilles --
 
 func (bb *BodyBuild) grilleDecor(l Look, a int, c Vec3, nose *station) {
-	if bb.kxGrille(l, a, c, nose) || bb.truckGrille(l, a, c, nose) || bb.civGrille(l, a, c, nose) || bb.toraGrille(l, a, c, nose) {
+	if bb.kxGrille(l, a, c, nose) || bb.truckGrille(l, a, c, nose) || bb.civGrille(l, a, c, nose) || bb.toraGrille(l, a, c, nose) || bb.sparrowGrille(l, a, c, nose) || bb.aobaGrille(l, a, c, nose) {
 		return
 	}
 	k := bb.kit(a)
@@ -218,7 +254,7 @@ func (bb *BodyBuild) headlightDecor(l Look, a int, p Vec3, ys float64) {
 	k := bb.kit(a)
 	first := len(bb.Decor)
 	defer bb.tagLamps(first, colLens, "lamp_head")
-	if bb.kxHeadlight(l, k, p, ys) || bb.toraHeadlight(l, k, p, ys) {
+	if bb.kxHeadlight(l, k, p, ys) || bb.toraHeadlight(l, k, p, ys) || bb.aobaHeadlight(l, k, p, ys) {
 		return
 	}
 	switch l.Headlight {
@@ -227,10 +263,10 @@ func (bb *BodyBuild) headlightDecor(l Look, a int, p Vec3, ys float64) {
 		k.box(p.Add(V(0.012, 0, 0)), V(0.012, 0.115, 0.05), QuatIdent, colLens, "emit")
 		k.box(p.Add(V(0.01, -ys*0.17, 0)), V(0.01, 0.035, 0.04), QuatIdent, colAmber, "emit")
 	case "led_slim":
-		q := QuatFromAxisAngle(V(1, 0, 0), ys*0.18)
-		k.box(p, V(0.03, 0.17, 0.035), q, colBlack, "")
-		k.box(p.Add(V(0.02, 0, 0.012)), V(0.01, 0.15, 0.006), q, colLens, "emit")
-		k.box(p.Add(V(0.02, 0, -0.012)), V(0.008, 0.08, 0.008), q, colLens, "emit")
+		f := k.slant(p, ys, 0.18)
+		f.box(V(0, 0, 0), V(0.03, 0.17, 0.035), colBlack, "")
+		f.box(V(0.032, 0, 0.012), V(0.006, 0.15, 0.006), colLens, "emit")
+		f.box(V(0.032, -ys*0.05, -0.012), V(0.006, 0.08, 0.008), colLens, "emit")
 	case "quad_rect":
 		k.box(p, V(0.02, 0.16, 0.09), QuatIdent, l.Chrome, "")
 		for _, dy := range []float64{-0.075, 0.075} {
@@ -241,6 +277,11 @@ func (bb *BodyBuild) headlightDecor(l Look, a int, p Vec3, ys float64) {
 		k.cyl(p, V(1, 0, 0), 0.095, 0.025, l.Chrome, "")
 		k.cyl(p.Add(V(0.02, 0, 0)), V(1, 0, 0), 0.08, 0.01, colLens, "emit")
 		k.cyl(p.Add(V(0.01, -ys*0.16, -0.04)), V(1, 0, 0), 0.03, 0.01, colAmber, "emit")
+	case "square_inset": // square lamp set into the flat fascia: black bezel, chrome ring, amber below
+		k.box(p.Add(V(-0.01, 0, -0.02)), V(0.025, 0.11, 0.115), QuatIdent, colBlack, "")
+		k.box(p.Add(V(0.004, 0, 0.012)), V(0.012, 0.095, 0.075), QuatIdent, l.Chrome, "")
+		k.box(p.Add(V(0.014, 0, 0.012)), V(0.006, 0.082, 0.064), QuatIdent, colLens, "emit")
+		k.box(p.Add(V(0.01, 0, -0.105)), V(0.008, 0.09, 0.022), QuatIdent, colAmber, "emit")
 	case "tall":
 		k.box(p.Add(V(0, 0, 0.03)), V(0.02, 0.1, 0.12), QuatIdent, colBlack, "")
 		k.box(p.Add(V(0.012, 0, 0.06)), V(0.012, 0.085, 0.07), QuatIdent, colLens, "emit")
@@ -252,7 +293,7 @@ func (bb *BodyBuild) taillightDecor(l Look, a int, p Vec3, ys float64) {
 	k := bb.kit(a)
 	first := len(bb.Decor)
 	defer bb.tagLamps(first, colRed, "lamp_rear")
-	if bb.kxTaillight(l, k, p, ys) || bb.toraTaillight(l, k, p, ys) {
+	if bb.kxTaillight(l, k, p, ys) || bb.toraTaillight(l, k, p, ys) || bb.aobaTaillight(l, k, p, ys) {
 		return
 	}
 	switch l.Taillight {
@@ -496,7 +537,7 @@ func (bb *BodyBuild) extras(def *Def, front, trunk []int32) {
 				}
 			}
 		default:
-			if !bb.truckExtra(def, e, front, rearStruct) && !bb.kxExtra(def, e, front, rearStruct) && !bb.civExtra(def, e) {
+			if !bb.truckExtra(def, e, front, rearStruct) && !bb.kxExtra(def, e, front, rearStruct) && !bb.civExtra(def, e) && !bb.aobaExtra(def, e, front) {
 				bb.customExtra(def, e, rearStruct)
 			}
 		}

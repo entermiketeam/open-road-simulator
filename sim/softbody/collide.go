@@ -86,7 +86,7 @@ func (b *Body) collideTris(tc TriCollider) {
 	for i := range b.Tris {
 		t := &b.Tris[i]
 		ns := [3]*Node{&b.Nodes[t.A], &b.Nodes[t.B], &b.Nodes[t.C]}
-		if ns[0].Disabled || ns[1].Disabled || ns[2].Disabled {
+		if t.Hidden || t.Ghost || ns[0].Disabled || ns[1].Disabled || ns[2].Disabled {
 			continue
 		}
 		n, depth, w, fr, ok := tc.TrianglePush(ns[0].Pos, ns[1].Pos, ns[2].Pos)
@@ -244,7 +244,7 @@ func nodesVsTris(n, t *Body) float64 {
 
 func nodeTri(nd *Node, body *Body, tr *Tri) float64 {
 	A, B, C := &body.Nodes[tr.A], &body.Nodes[tr.B], &body.Nodes[tr.C]
-	if A.Disabled || B.Disabled || C.Disabled {
+	if tr.Hidden || tr.Ghost || A.Disabled || B.Disabled || C.Disabled {
 		return 0
 	}
 	p, r := nd.Pos, nd.Radius
@@ -265,7 +265,11 @@ func nodeTri(nd *Node, body *Body, tr *Tri) float64 {
 	}
 	nrm = nrm.Scale(1 / area2)
 	d := p.Sub(A.Pos).Dot(nrm)
-	if d >= r || d < -contactDepthMax {
+	depth := contactDepthMax
+	if body.DepthMax > 0 {
+		depth = body.DepthMax
+	}
+	if d >= r || d < -depth {
 		return 0
 	}
 	// Barycentric coordinates of the projection.

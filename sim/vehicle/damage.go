@@ -18,6 +18,8 @@ type DamageReport struct {
 	Engine   float64 // mechanical engine damage 0..1
 	Radiator float64
 	Overall  float64
+	// Structure: chassis zones, bend, cabin intrusion and their effects.
+	Structure StructureDamage
 }
 
 // updateDamage derives the damage report and its gameplay consequences
@@ -33,21 +35,35 @@ func (v *Vehicle) updateDamage(dt float64) {
 		d.Parts[p] = math.Min(1, b.PartWork[p]/c+0.5*float64(b.PartBroken[p])/math.Max(1, partBeams(v, p)))
 	}
 	for p, beams := range v.build.MountBeams {
-		broken := 0
+		broken, total := 0, 0
 		for _, id := range beams {
+			if v.preBroken[id] {
+				continue // taken out with a removed component: not damage
+			}
+			total++
 			if b.Beams[id].Broken {
 				broken++
 			}
 		}
-		d.Detached[p] = float64(broken) > 0.6*float64(len(beams))
+		d.Detached[p] = total > 0 && float64(broken) > 0.6*float64(total)
 		if d.Detached[p] {
 			d.Parts[p] = 1
+		}
+	}
+
+	// Components removed by the configuration are not damage.
+	for p := Part(0); p < NumParts; p++ {
+		if v.removedPart[p] {
+			d.Parts[p], d.Detached[p] = 0, true
 		}
 	}
 
 	// Engine: mount/engine-bay deformation. Heavy intrusion destroys it.
 	d.Engine = math.Min(1, d.Parts[PartEngine]*1.5)
 	d.Radiator = d.Parts[PartRadiator]
+	if v.noRadiator {
+		d.Radiator, v.coolant = 0, 0 // nothing to leak: there is no coolant at all
+	}
 
 	// Cooling: a damaged radiator leaks coolant; without coolant the engine
 	// overheats and starts to lose power, eventually seizing.
@@ -84,12 +100,17 @@ func (v *Vehicle) updateDamage(dt float64) {
 			Spring: w.SpringDamage, Damper: w.DamperDamage, Flat: w.Flat, Broken: w.Broken})
 	}
 
+	v.measureStructure()
+
 	// Overall: weighted mix of structure, engine and wheels.
 	sum, wsum := 0.0, 0.0
 	for p := Part(0); p < NumParts; p++ {
 		wt := 1.0
-		if p == PartFrame {
+		switch p {
+		case PartFrame:
 			wt = 3
+		case PartChassisFront, PartChassisRear:
+			wt = 2
 		}
 		sum += d.Parts[p] * wt
 		wsum += wt

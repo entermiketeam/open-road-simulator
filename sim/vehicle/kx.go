@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	. "openroad/sim/mathx"
 	pt "openroad/sim/powertrain"
 )
 
@@ -87,14 +88,16 @@ type kxBuild struct {
 	dragA   float64
 	maxTorq float64
 	generic bool // a generic customizer (custom.go), not a KX generation
+	layout  bool // the drivetrain option set the layout itself (front-drive cars)
 }
 
 type wheelOpt struct {
 	r, w, mu, loose, slip, mass float64
 }
 
-// KXGens returns both generations.
-func KXGens() []*KXGen { return []*KXGen{kxClassic, kxModern} }
+// KXGens returns the cars with their own catalogues: both KX generations
+// and the Aoba sedan.
+func KXGens() []*KXGen { return []*KXGen{kxClassic, kxModern, aobaGen} }
 
 // KXGenOf returns the generation of a definition id (plain or variant).
 func KXGenOf(id string) *KXGen {
@@ -162,6 +165,9 @@ func (g *KXGen) VariantID(cfg map[string]string) string {
 			parts = append(parts, s.Key+"="+v)
 		}
 	}
+	if rm := sortedRemoved(strings.Split(cfg["rm"], ".")); len(rm) > 0 { // removed components (remove.go)
+		parts = append(parts, "rm="+strings.Join(rm, "."))
+	}
 	if len(parts) == 0 {
 		return g.ID
 	}
@@ -193,7 +199,7 @@ func (g *KXGen) Parse(id string) (map[string]string, string, error) {
 			if !ok {
 				return nil, "", fmt.Errorf("bad configuration %q", kv)
 			}
-			if _, known := cfg[k]; !known {
+			if _, known := cfg[k]; !known && k != "rm" {
 				return nil, "", fmt.Errorf("%s has no slot %q", g.Name, k)
 			}
 			cfg[k] = v
@@ -237,6 +243,8 @@ func (g *KXGen) Build(id string) (*Def, error) {
 	b.finish()
 	d := b.d
 	d.ID = id
+	d.Removed = sortedRemoved(strings.Split(cfg["rm"], "."))
+	removeSuspension(d)
 	if label != "Stock" {
 		d.Name += " " + label
 	}
@@ -317,8 +325,8 @@ func (b *kxBuild) finish() {
 		}
 	}
 	p := &d.Powertrain
-	if b.generic {
-		// drivetrain options edit the vehicle's own layout (custom.go)
+	if b.generic || b.layout {
+		// drivetrain options edit the vehicle's own layout (custom.go, the Aoba)
 	} else if b.awd {
 		p.Layout = pt.AWD
 		p.FrontSplit = 0.4
@@ -663,6 +671,14 @@ func init() {
 		kxPreset("custom", "Custom", "Your own build: pick every part."),
 	}
 
+	registerCatalogues()
+}
+
+// registerCatalogues checks every preset and registers the stock cars.
+func registerCatalogues() {
+	if aobaGen == nil {
+		aobaGen = newAobaGen()
+	}
 	for _, g := range KXGens() {
 		for _, p := range g.Presets {
 			c := g.Stock()
@@ -740,9 +756,23 @@ func KXSpecs(d *Def) map[string]any {
 	for _, c := range d.Powertrain.Engine.Torque {
 		maxT = math.Max(maxT, c.Torque)
 	}
+	mass, removed := d.Mass, len(d.Removed)
+	if removed > 0 { // the real mass of what is left
+		v := New(d, Vec3{}, 0)
+		mass = v.Body.TotalMass()
+		for _, w := range v.Wheels {
+			if !w.Detached {
+				mass += w.Def.WheelMass
+			}
+		}
+		if v.noEngine {
+			p, maxT = 0, 0
+		}
+	}
+	d = &Def{Mass: mass, Powertrain: d.Powertrain, Front: d.Front, Rear: d.Rear, Shape: d.Shape, MaxSteer: d.MaxSteer, LiftArea: d.LiftArea}
 	return map[string]any{
 		"engine": d.Powertrain.Engine.Name, "power_kw": math.Round(p / 1000), "power_rpm": rpm, "torque_nm": maxT,
-		"mass_kg": d.Mass, "drivetrain": d.Powertrain.Layout.String(), "gears": len(d.Powertrain.Gears),
+		"removed": removed, "mass_kg": math.Round(d.Mass), "drivetrain": d.Powertrain.Layout.String(), "gears": len(d.Powertrain.Gears),
 		"shift_s": d.Powertrain.ShiftTime, "tyres": fmt.Sprintf("%.0f/%.0f mm", d.Front.Width*1000, d.Rear.Width*1000),
 		"ride_mm": math.Round(d.Shape.FloorZ * 1000), "travel_mm": math.Round(d.Front.Travel * 1000),
 		"spring_kNm": math.Round(d.Front.SpringK / 1000), "lock_deg": math.Round(d.MaxSteer * 180 / math.Pi),

@@ -235,11 +235,13 @@ func (bb *BodyBuild) engineBay(def *Def) {
 	if style == "i4d" {
 		byd = -ds * side(bx, 0.62, 0.085) // beside the pulley end
 	}
+	bb.group = "battery"
 	bk.box(V(bx, byd, bz), V(0.12, 0.085, 0.09), QuatIdent, colBlack, "")
 	bk.box(V(bx, byd, bz+0.092), V(0.1, 0.07, 0.004), QuatIdent, V3c(0.1, 0.1, 0.12), "")
 	bk.cyl(V(bx+0.07, byd+0.04, bz+0.1), V(0, 0, 1), 0.012, 0.012, colRed, "")
 	bk.cyl(V(bx-0.07, byd+0.04, bz+0.1), V(0, 0, 1), 0.012, 0.012, colBlack, "")
 
+	bb.group = ""
 	fk := bb.kit(bb.stationAnchor(fire, false))
 	tx, ty := fire+0.12, -ds*side(fire+0.12, 0.55, 0.05)
 	fk.box(V(tx, ty, zb+0.62*h), V(0.07, 0.05, 0.07), QuatIdent, colTank, "") // coolant tank
@@ -258,8 +260,10 @@ func (bb *BodyBuild) engineBay(def *Def) {
 			ax, ay, az = e.o.X, ds*side(e.o.X, 0.6, 0.1), zb+0.8*h // above the gearbox
 		}
 		ak := bb.kit(bb.stationAnchor(ax, false))
+		bb.group = "air_intake"
 		ak.box(V(ax, ay, az), V(0.12, 0.1, 0.06), QuatIdent, colBlack, "")
 		pipe(e.k, V(ax-0.1, ay-Sign(ay)*0.06, az), e.at(throttle), 0.04, colRubber)
+		bb.group = ""
 	}
 }
 

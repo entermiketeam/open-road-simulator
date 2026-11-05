@@ -83,6 +83,7 @@ func (w *World) SpawnAt(defID string, pos Vec3, yaw float64) (int32, error) {
 	v.ID = w.nextID
 	w.nextID++
 	w.vehicles = append(w.vehicles, v)
+	w.loadTipper(v.ID) // dump trucks arrive loaded
 	return v.ID, nil
 }
 
@@ -168,6 +169,7 @@ func (w *World) Reset(id int32, atSpawn bool) bool {
 	if ok {
 		w.mu.Lock()
 		w.removeDebrisOf(id)
+		w.loadTipper(id) // a recovered dump truck comes back loaded
 		w.mu.Unlock()
 	}
 	return ok
@@ -370,6 +372,7 @@ func (w *World) islands(span float64) [][]*item {
 	mins := make([]Vec3, n)
 	maxs := make([]Vec3, n)
 	moving := make([]bool, n)
+	creeping := make([]bool, n) // slower, but not at rest
 	for i, it := range all {
 		if w.grab != nil && w.grab.matches(it) {
 			it.wake()
@@ -380,6 +383,7 @@ func (w *World) islands(span float64) [][]*item {
 			sp := it.body.AverageVelocity().Len()
 			m += sp * span
 			moving[i] = sp > 0.3
+			creeping[i] = sp > 0.04
 		}
 		mins[i], maxs[i] = mn.Sub(V(m, m, m)), mx.Add(V(m, m, m))
 	}
@@ -407,16 +411,31 @@ func (w *World) islands(span float64) [][]*item {
 			}
 		}
 	}
-	// Wake sleepers touched by anything awake.
-	for i := range all {
-		if !all[i].asleep() {
-			continue
-		}
-		for j := range all {
-			if i != j && moving[j] && overlap(i, j) {
-				all[i].wake()
-				break
+	// Wake sleepers touched by anything awake: something moving into them,
+	// or an awake body resting on them (sleepers are not simulated, so a
+	// slow one would sink through). Bodies at rest together fall asleep
+	// together again. Repeat so a wake spreads through stacks.
+	for pass := 0; pass < 3; pass++ {
+		woke := false
+		for i := range all {
+			if !all[i].asleep() {
+				continue
 			}
+			for j := range all {
+				if i == j || all[j].asleep() || !overlap(i, j) {
+					continue
+				}
+				// A body at rest that touches a sleeper must not wake it (the
+				// two would wake each other forever); one still settling does.
+				if moving[j] || creeping[j] && touching(all[i].body, all[j].body) || all[j].veh != nil && all[j].veh.TipperMoving() {
+					all[i].wake()
+					woke = true
+					break
+				}
+			}
+		}
+		if !woke {
+			break
 		}
 	}
 	parent := make([]int, n)
@@ -464,6 +483,15 @@ func (w *World) islands(span float64) [][]*item {
 		out = append(out, groups[r])
 	}
 	return out
+}
+
+// touching reports whether two bodies' bounding boxes overlap without
+// the motion margin (they are in, or right at, contact).
+func touching(a, b *softbody.Body) bool {
+	amn, amx := a.AABB()
+	bmn, bmx := b.AABB()
+	const m = 0.05
+	return amn.X-m <= bmx.X && bmn.X-m <= amx.X && amn.Y-m <= bmx.Y && bmn.Y-m <= amx.Y && amn.Z-m <= bmx.Z && bmn.Z-m <= amx.Z
 }
 
 // Describe returns a short human-readable summary (for logs).

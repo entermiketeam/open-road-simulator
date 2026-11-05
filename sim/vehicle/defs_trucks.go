@@ -105,6 +105,39 @@ func init() {
 			Seat: V3c(0.35, 0.22, 0.14), Accent: V3c(0.85, 0.85, 0.83), RimColor: V3c(0.85, 0.85, 0.83), Spokes: 10},
 	})
 
+	// Dump truck: the long-hood chassis with a longer wheelbase, stiffer
+	// rear springs for the load and a hydraulic tipping body (tipper.go)
+	// worked from two buttons on the left side of the chassis.
+	register(&Def{
+		ID: "truck_dump", Name: "Ironside 9000 Tipper", Category: CategoryTruck,
+		Description: "12.5 t long-hood dump truck: 9.0 L diesel, hydraulic tipping body (green / red buttons on the left side, from outside), loaded with rock.",
+		Mass:        12500, EngineMass: 950, EngineX: 2.75,
+		Shape: BodyShape{Wheelbase: 4.9, FrontOverhang: 1.3, RearOverhang: 1.15, HalfWidth: 1.22,
+			FloorZ: 0.98, CabFloorZ: 1.32, NoseZ: 1.8, HoodZ: 1.95, BeltZ: 2.12, RoofZ: 2.9, DeckZ: 1.25, TailZ: 1.25,
+			CabinFront: 1.65, RoofFront: 1.3, RoofRear: -0.5, CabinRear: -0.5, RoofInset: 0.06,
+			OpenBed: true, HighBody: true, Spacing: 0.55},
+		Stiffness: 1.6, Strength: 1.8,
+		Front: AxleDef{HalfTrack: 1.0, Radius: 0.52, Width: 0.31, WheelMass: 120, Type: SolidAxle,
+			Travel: 0.17, StaticFrac: 0.45, SpringK: 320e3, BumpC: 14e3, ReboundC: 20e3, BumpStopK: 2.5e6,
+			ARB: 70e3, StaticToe: deg(0.1), Steered: true, Tire: tt},
+		Rear: AxleDef{HalfTrack: 0.92, Radius: 0.52, Width: 0.52, WheelMass: 240, Type: SolidAxle,
+			Travel: 0.2, StaticFrac: 0.35, SpringK: 480e3, BumpC: 18e3, ReboundC: 26e3, BumpStopK: 3.5e6,
+			ARB: 80e3, Tire: tt},
+		Powertrain: pt.Spec{
+			Engine: diesel("9.0 L straight-six turbodiesel", 600, 1750),
+			Gears:  gears, Reverse: 4.5, FinalDrive: 4.9, ShiftTime: 0.55,
+			Automatic: true, Layout: pt.RWD, RearDiff: pt.DiffSpec{Type: pt.Open},
+			ClutchTorque: 4000, BrakeFront: 11000, BrakeRear: 16000, Handbrake: 18000,
+		},
+		MaxSteer: deg(37), SteerSpeed: deg(70), AssistLatG: 0.38, Ackermann: 0.9, DragArea: 0.85 * 7.5, LiftArea: 0,
+		Color: [3]float32{0.9, 0.55, 0.06},
+		Look: Look{Grille: "truck_bars", Headlight: "round", Taillight: "vertical", Mirror: "truck", Interior: "hauler",
+			Extras: []string{"truck_steps", "fuel_tank", "exhaust_stack", "air_horns", "mudflaps"}, HeadlightY: 0.82, HeadlightDZ: 0.05, TaillightY: 0.85,
+			Chrome: V3c(0.8, 0.8, 0.78), Trim: V3c(0.05, 0.05, 0.05), Cabin: V3c(0.22, 0.2, 0.17),
+			Seat: V3c(0.2, 0.2, 0.22), Accent: V3c(0.1, 0.1, 0.1), RimColor: V3c(0.7, 0.7, 0.7), Spokes: 10},
+		Tipper: &TipperSpec{Height: 1.0, Mass: 2600, MaxAngle: deg(52), RaiseTime: 12, LowerTime: 9, Load: 3600, LoadRocks: 6},
+	})
+
 	// 9. Fire engine: cab-over crew cab, equipment body with roller-shutter
 	//    lockers, roof ladder, light bars.
 	register(&Def{

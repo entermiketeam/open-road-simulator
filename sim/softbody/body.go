@@ -38,6 +38,12 @@ type BeamSpec struct {
 	Hardening   float64 // yield increase per unit plastic strain
 	BreakForce  float64 // spring force at which the beam snaps; 0 = never
 	BreakStrain float64 // plastic elongation ratio that tears the beam; 0 = never
+	// Gap > 0 makes a contact stop: the beam carries no force (and no
+	// damping) until it is compressed by more than Gap·rest length, then
+	// pushes back like a bump stop. Used where one structure must not pass
+	// through another (a door skin bearing on the cabin) without gluing
+	// them together.
+	Gap float64
 }
 
 // Beam is a damped spring between two nodes. Its rest length moves when the
@@ -55,6 +61,8 @@ type Beam struct {
 	Broken      bool
 	PlasticWork float64 // joules absorbed by plastic deformation
 	LastForce   float64 // last spring+damper force, + = tension
+	Gap         float64 // contact stop (see BeamSpec.Gap); 0 = ordinary beam
+	slack       bool    // contact stop not engaged this step
 	dir         Vec3    // unit direction A->B from the last force pass
 }
 
@@ -65,13 +73,24 @@ type Tri struct {
 	Part     int
 	Material uint8
 	Rest     [3]float64 // rest edge lengths AB, BC, CA
+	// Hidden: removed (e.g. a window taken out). Not drawn, no collision.
+	Hidden bool
+	// Ghost: drawn but never collides. The back face of a thin plate that
+	// is skinned on both sides (contact is one-sided: two coincident faces
+	// facing apart would push a touching body into the plate).
+	Ghost bool
 }
 
 // Body is a soft body made of nodes, beams and skin triangles.
 type Body struct {
-	Nodes []Node
-	Beams []Beam
-	Tris  []Tri
+	// DepthMax, if > 0, limits how deep behind one of this body's faces
+	// a node still counts as touching it (default contactDepthMax). Small
+	// solid bodies set it below their half thickness, so a node driven
+	// deep into them is not pushed out through the far face.
+	DepthMax float64
+	Nodes    []Node
+	Beams    []Beam
+	Tris     []Tri
 
 	NumParts    int
 	PartWork    []float64 // accumulated plastic work per part (J)
@@ -115,7 +134,7 @@ func (b *Body) AddBeam(a, c int32, s BeamSpec, part int) int32 {
 	b.Beams = append(b.Beams, Beam{
 		A: a, B: c, Rest: l, Rest0: l, K: s.K, C: s.C,
 		Deform: s.Deform, Hardening: s.Hardening,
-		BreakForce: s.BreakForce, BreakStrain: s.BreakStrain, Part: part,
+		BreakForce: s.BreakForce, BreakStrain: s.BreakStrain, Part: part, Gap: s.Gap,
 	})
 	return int32(len(b.Beams) - 1)
 }
@@ -173,6 +192,21 @@ func (b *Body) AccumulateBeams() {
 			continue
 		}
 		dir := d.Scale(1 / l)
+		if bm.Gap > 0 { // contact stop: force only once the gap is closed
+			engage := bm.Rest * (1 - bm.Gap)
+			bm.dir = dir
+			if l >= engage {
+				bm.slack, bm.LastForce = true, 0
+				continue
+			}
+			bm.slack = false
+			fs := bm.K * (l - engage)
+			bm.LastForce = fs
+			fv := dir.Scale(fs)
+			na.Force = na.Force.Add(fv)
+			nb.Force = nb.Force.Sub(fv)
+			continue
+		}
 		fs := bm.K * (l - bm.Rest)
 
 		// Plastic yield: clamp spring force at the yield force by moving the
@@ -263,7 +297,7 @@ func (b *Body) DampBeams(dt float64) {
 }
 
 func (b *Body) dampBeam(bm *Beam, dt float64) {
-	if bm.Broken || bm.C == 0 {
+	if bm.Broken || bm.C == 0 || (bm.Gap > 0 && bm.slack) {
 		return
 	}
 	na, nb := &b.Nodes[bm.A], &b.Nodes[bm.B]
@@ -404,7 +438,7 @@ func (b *Body) AABB() (Vec3, Vec3) { return b.aabbMin, b.aabbMax }
 // whose edges have been torn apart (stretched far past rest) is hidden by
 // the renderer and ignored by collision.
 func (b *Body) TriVisible(t *Tri) bool {
-	if b.Nodes[t.A].Disabled || b.Nodes[t.B].Disabled || b.Nodes[t.C].Disabled {
+	if t.Hidden || b.Nodes[t.A].Disabled || b.Nodes[t.B].Disabled || b.Nodes[t.C].Disabled {
 		return false
 	}
 	p := func(i int32) Vec3 { return b.Nodes[i].Pos }

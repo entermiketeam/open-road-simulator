@@ -28,7 +28,7 @@ const seatRecline = 0.25 // matches the seat backs' tilt
 // four-door bodies with room for legs behind the front seats.
 func (v *Vehicle) Seats() []Seat {
 	def := v.Def
-	if def.Category == CategoryTrailer {
+	if def.Category == CategoryTrailer || v.noSeats {
 		return nil
 	}
 	sh := def.Shape

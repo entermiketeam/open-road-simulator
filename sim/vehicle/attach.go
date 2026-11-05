@@ -347,7 +347,7 @@ func (bb *BodyBuild) addParts(def *Def) {
 	for di, dr := range bb.doors {
 		for side := 0; side < 2; side++ {
 			ys := 1.0 - 2*float64(side)
-			y := ys * (sh.HalfWidth + 0.035)
+			y := ys * (sh.HalfWidth + 0.02 + sh.sideBulge())
 			zb, zt := sh.FloorZ+0.05, sh.BeltZ-0.01
 			c := [4]Vec3{V(dr[0], y, zb), V(dr[1], y, zb), V(dr[1], y, zt), V(dr[0], y, zt)}
 			part := doorParts[di][side]
@@ -363,6 +363,7 @@ func (bb *BodyBuild) addParts(def *Def) {
 			bb.mount(part, pr.edge(0, 0), nil, 3000, hold) // latch
 			bb.doorSkin(look, pr, dr, y, ys, zb, zt)
 			bb.doorDecor(def, pr, dr, y, ys, zb, zt, di)
+			bb.doorStops(part, pr)
 		}
 	}
 
@@ -371,12 +372,19 @@ func (bb *BodyBuild) addParts(def *Def) {
 	if !trailer {
 		x0 := sh.CabinFront + 0.03
 		x1 := bb.sts[last-1].x - 0.03
+		if sh.BoxNose { // flat box nose: the hood runs to the front face
+			x1 = bb.xf - 0.06
+		}
 		w0, w1 := bb.hwAt(x0)*0.9, bb.hwAt(x1)*0.9
 		z0, z1 := bb.topAt(x0)+0.05, bb.topAt(x1)+0.05
 		c := [4]Vec3{V(x0, w0, z0), V(x1, w1, z1), V(x1, -w1, z1), V(x0, -w0, z0)}
 		pr := bb.panel(PartHood, c, 2, 2, V(0, 0, -1), 0.04, 16, MatPaint, MatEngineBay)
 		bb.mount(PartHood, pr.edge(0, 0), nil, 7000, k)
+		n0 := len(bb.MountBeams[PartHood])
 		bb.mount(PartHood, pr.edge(2, 0), nil, 3500, k)
+		bb.HoodLatch = bb.MountBeams[PartHood][n0:]
+		bb.HoodNodes = pr.all
+		bb.hoodStops(pr)
 		bb.hoodDecor(def, pr, x0, x1, z0, z1)
 	}
 

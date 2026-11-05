@@ -66,12 +66,16 @@ type Wheel struct {
 	Tire    tire.State
 
 	// Damage.
-	ToeDamage, CamberDamage float64 // rad, from impacts (bent arms)
-	SpringDamage            float64 // 0..1 loss of spring rate
-	DamperDamage            float64 // 0..1 loss of damping
-	Flat                    bool    // punctured tire
-	Broken                  bool    // suspension collapsed
-	Detached                bool    // wheel came off (now a separate body)
+	ToeDamage, CamberDamage float64   // rad, from impacts (bent arms)
+	SpringDamage            float64   // 0..1 loss of spring rate
+	DamperDamage            float64   // 0..1 loss of damping
+	Rub                     float64   // crushed bodywork touching the tyre (m of overlap)
+	rubTime                 float64   // seconds of hard rubbing at speed (cuts the tyre)
+	arch                    []int32   // structure nodes around the arch (fender rub)
+	archRest                []float64 // their rest distance from the hub
+	Flat                    bool      // punctured tire
+	Broken                  bool      // suspension collapsed
+	Detached                bool      // wheel came off (now a separate body)
 	detachReq               bool
 	pullT                   float64 // time a grab has been pulling above strength
 
@@ -201,6 +205,15 @@ func (w *Wheel) step(we *wheelEnv, partner *Wheel) (extTorque, resist float64) {
 			fTire = fwdG.Scale(w.Result.Fx).Add(latG.Scale(w.Result.Fy)).Add(n.Scale(fz))
 			extTorque = -w.Result.Fx * rollR
 			resist = tp.RollingResistance(fz, surf) * rollR
+			if w.Rub > 0 { // crushed fender on the tyre: friction on the tread
+				resist += math.Min(w.Rub, 0.05) * 6e4 * d.Radius
+				if math.Abs(vx) > 5 && w.Rub > 0.03 {
+					w.rubTime += dt
+					if w.rubTime > 4 {
+						w.Flat = true // the sheet metal has cut through the tyre
+					}
+				}
+			}
 
 			// Impact damage: extreme vertical loads puncture tires and bend
 			// springs (hard landings, curb strikes).
@@ -251,11 +264,23 @@ func (w *Wheel) step(we *wheelEnv, partner *Wheel) (extTorque, resist float64) {
 		sv = Sign(sv) * (0.25 + 0.5*(a-0.25))
 	}
 	fs += c * sv
+	// Bump stop: progressive polyurethane stop over the last 3 cm, with
+	// some hysteresis damping so a big compression doesn't kick back.
+	stopC := 0.3 * 2 * math.Sqrt(d.BumpStopK*d.WheelMass)
 	if stop := w.S - (d.Travel - 0.03); stop > 0 {
 		fs += d.BumpStopK * stop * (1 + stop/0.03)
+		if w.SVel > 0 {
+			fs += stopC * w.SVel * math.Min(1, stop/0.01)
+		}
 		if d.BumpStopK*stop > 18*w.staticLoad {
 			w.SpringDamage = math.Min(1, w.SpringDamage+2e-4)
 		}
+	}
+	// Top-out (rebound) stop over the first 1.5 cm of travel: the damper's
+	// hydraulic stop slows a wheel that drops (crest, jump, big rebound)
+	// before the hard limit below catches it.
+	if top := 0.015 - w.S; top > 0 && w.SVel < 0 && d.SpringK > 0 {
+		fs += stopC * w.SVel * math.Min(1, top/0.015) // hydraulic: damps, holds nothing statically
 	}
 
 	// Unsprung mass along the axis.

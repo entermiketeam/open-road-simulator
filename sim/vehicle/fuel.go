@@ -57,7 +57,9 @@ func (d *Def) Diesel() bool {
 func (v *Vehicle) outOfFuel() bool { return v.Def.Tank() > 0 && v.Fuel <= 0 }
 
 // engineOff: switched off, stopped by gameplay or out of fuel.
-func (v *Vehicle) engineOff() bool { return v.Ignition.Off || v.KeyOff || v.outOfFuel() }
+func (v *Vehicle) engineOff() bool {
+	return v.Ignition.Off || v.KeyOff || v.outOfFuel() || v.noEngine // noEngine: engine or battery removed
+}
 
 // burnFuel takes the fuel used in dt from the tank.
 func (v *Vehicle) burnFuel(dt float64) {

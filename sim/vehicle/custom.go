@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync"
 
+	. "openroad/sim/mathx"
 	pt "openroad/sim/powertrain"
 )
 
@@ -107,6 +108,14 @@ func customSlots(d *Def) ([]KXSlot, []KXRule) {
 				return 1.3
 			})
 			b.d.Mass += 15
+		}),
+		opt("stage3", "Stage 3 race build", "Forged internals, huge turbo: ×2 torque above 2500 rpm, laggy below, +30 kg.", func(b *kxBuild) {
+			b.scaleTorque(func(rpm float64) float64 { return 0.9 + 1.1*Smoothstep(1800, 3200, rpm) })
+			b.d.Mass += 30
+		}),
+		opt("unlimited", "Unlimited (×4 torque)", "No limits: four times the torque everywhere. Expect wheelspin.", func(b *kxBuild) {
+			b.scaleTorque(func(float64) float64 { return 4 })
+			b.d.Mass += 45
 		})}
 	if car && !small {
 		for _, src := range []string{"sedan", "suv", "pickup", "sports", "hatchback"} {
@@ -281,7 +290,7 @@ func customSlots(d *Def) ([]KXSlot, []KXRule) {
 		}
 		add(slot, name, opts...)
 	}
-	heads := []string{"sealed_rect", "led_slim", "quad_rect", "round", "tall", "projector", "kx_led", "kx_covered", "tora_wedge"}
+	heads := []string{"sealed_rect", "led_slim", "quad_rect", "round", "tall", "projector", "kx_led", "kx_covered", "tora_wedge", "square_inset", "aoba_aero"}
 	tails := []string{"wide_bar", "led_strip", "vertical", "corner", "tall", "kx_louvre", "kx_blade", "tora_block"}
 	mirrors := []string{"chrome", "aero", "square", "tow", "van"}
 	if truck {
@@ -424,7 +433,7 @@ func customSlots(d *Def) ([]KXSlot, []KXRule) {
 
 var lampNames = map[string]string{
 	"sealed_rect": "Sealed-beam rectangles", "led_slim": "Slim LED", "quad_rect": "Quad rectangles", "round": "Round",
-	"tall": "Tall upright", "projector": "Projectors", "kx_led": "LED blades", "kx_covered": "Covered lamps", "tora_wedge": "Wedge lamps",
+	"tall": "Tall upright", "projector": "Projectors", "kx_led": "LED blades", "kx_covered": "Covered lamps", "tora_wedge": "Wedge lamps", "square_inset": "Square inset", "aoba_aero": "Aero flush lamps",
 	"wide_bar": "Wide bar", "led_strip": "LED strip", "vertical": "Vertical", "corner": "Corner blocks",
 	"kx_louvre": "Louvred bar", "kx_blade": "LED blade", "tora_block": "Block lamps",
 	"chrome": "Chrome round", "aero": "Aero", "square": "Square", "tow": "Towing", "van": "Van", "truck": "Truck",

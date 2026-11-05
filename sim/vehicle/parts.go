@@ -34,6 +34,12 @@ const (
 	PartPlateRear
 	PartExhaust
 	PartExtra // spoiler, spare wheel, roof rack, bull bar (vehicle specific)
+	// Chassis zones ahead of the front axle and behind the rear axle (the
+	// rails, crumple zones and their cross members); PartFrame is the
+	// cabin floor and sills between them (the safety cell).
+	PartChassisFront
+	PartChassisRear
+	PartTipper // dump truck tipping body
 	NumParts
 )
 
@@ -44,6 +50,7 @@ var partNames = [NumParts]string{
 	"engine", "radiator", "grille", "headlight_l", "headlight_r",
 	"taillight_l", "taillight_r", "mirror_l", "mirror_r",
 	"plate_front", "plate_rear", "exhaust", "extra",
+	"chassis_front", "chassis_rear", "tipper",
 }
 
 func (p Part) String() string { return partNames[p] }

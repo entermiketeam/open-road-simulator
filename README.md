@@ -37,11 +37,11 @@ performance.
 |---|---|
 | Soft body | ~100–130 point masses and 600–850 beams per vehicle, generated procedurally from a body shape. Beams have stiffness, **implicit** damping (stable at any damping value), a plastic yield force with strain hardening (metal stays bent), and break by force or by tearing. Crumple zones, a stronger safety cell, breakable bumper mounts, and engine and radiator nodes are all built in. |
 | Integration | Symplectic Euler at 2000 Hz. |
-| Suspension | Each wheel has a real travel degree of freedom with its own unsprung mass: spring with preload, separate bump and rebound damping with a digressive knee, progressive bump stops, and anti-roll bars. Two geometries: **independent** (camber gain) and **solid axle** (both wheels tilt together). The wheel mounts to a small cluster of chassis nodes. Its orientation comes from a shape-matched frame of that cluster, so a bent chassis really misaligns the wheel. |
+| Suspension | Each wheel has a real travel degree of freedom with its own unsprung mass: spring with preload, separate bump and rebound damping with a digressive knee, progressive, damped bump stops, a hydraulic top-out stop on rebound, and anti-roll bars. Two geometries: **independent** (camber gain) and **solid axle** (both wheels tilt together). The wheel mounts to a small cluster of chassis nodes. Its orientation comes from a shape-matched frame of that cluster, so a bent chassis really misaligns the wheel. |
 | Tires | Normalized magic-formula curve with a friction ellipse for combined slip, load sensitivity, camber loss, rolling resistance, and surface-specific grip, peak slip and falloff. Off-road tires grip better on loose ground. A bristle (brush) model takes over at low speed so parked cars hold on slopes. |
 | Surfaces | Asphalt, concrete, dirt, gravel, grass, mud and sand. Grip, slip behavior and rolling resistance differ per surface. Loose surfaces add small-scale bumps that the suspension feels. |
 | Powertrain | Torque curve, engine friction and braking, idle controller, rev limiter, launch clutch or converter creep, manual and automatic gearboxes with a shift schedule, and FWD/RWD/AWD with open, locked or torque-sensing LSD differentials (front, rear and center). Clutch, diffs and brakes are solved as clamped velocity constraints, so the driveline stays stable even locked in first gear. |
-| Damage | Per-part plastic work and broken beams cover 16 parts (bumpers, hood, trunk, roof, four doors, fenders, quarters, frame, engine, radiator). Wheel corners track bent arms (toe/camber), spring and damper damage, flats and collapse. A damaged radiator leaks coolant, the engine overheats, loses power and misfires, and can eventually seize. Engine-bay intrusion damages the engine directly. |
+| Damage | Per-part plastic work and broken beams for every panel and the structure: bumpers, hood, trunk / tailgate, roof and pillars, four doors, fenders, quarters, the **chassis** in three zones (front rails and crumple zone, the cabin floor and sills, rear rails), engine and radiator. Doors, hood and trunk are separate two-layer panels that dent on their own; fenders and quarters are body skin that dents apart from the rails. **Contact stops** keep the exterior out of the interior: a door skin can dent in about 7 cm, then bears on the cabin cross structure; the hood crumples down onto the engine block. The structure report measures chassis bend and cabin intrusion. Consequences: a bent front chassis bends the steering rack (less lock), a crushed door jams (you climb out the other side), crushed bodywork pressed onto a tyre rubs and slows it (and can cut it), a hood whose latch has torn blows open at speed. Wheel corners track bent arms (toe/camber), spring and damper damage, flats and collapse. A damaged radiator leaks coolant, the engine overheats, loses power and misfires, and can eventually seize. |
 | Collisions | Nodes collide with the terrain and static props (boxes, ramps, walls, trees, poles). Vehicles collide with each other via nodes against skin triangles plus volumetric node spheres. |
 | Multithreading | Each frame, vehicles that can't touch are split into islands. Each island runs all its substeps on its own goroutine, so there is no per-substep barrier. The results are bit-identical to stepping each vehicle alone. |
 
@@ -56,7 +56,12 @@ performance.
 | `van` | Courier Van | FWD diesel, tall, rolls a lot, thin panels |
 | `sparrow` | Sparrow Microtruck | Three-wheel cab-over microtruck: 650 kg, 0.66 L twin, one front wheel; agile, twitchy and tippy |
 
-The **Sparrow** is a light three-wheeler. Its single front wheel is
+The **Sparrow** is a light three-wheeler with a box-shaped front: a short
+flat hood, an upright square fascia with a slatted grille between square
+inset headlamps, and a full-width bumper with wrap-around corners and
+indicators. The box nose is real soft-body structure (flat hood and
+fender panels, a square bumper station), so it crumples, dents and sheds
+its grille, lamps and bumper like any other nose. Its single front wheel is
 simulated as two narrow wheels a few centimetres apart, so the existing
 suspension, driveline, damage and grab systems work unchanged. It leans
 hard and can tip over. With *Speed-sensitive steering* on (the default),
@@ -249,18 +254,48 @@ If vehicles or terrain render inside-out on your platform, enter
 | Refuel (hold, stopped at a petrol station pump) | Y | |
 | Get out and walk / get into a vehicle (at its door) | Enter (stop first); on foot: WASD, Shift to run, mouse to look | |
 | Hitch / unhitch the trailer (trucks) | K | |
-| Emergency lights (fire engine) | N | |
+| Headlights on / off; high beams | L; Shift+L | |
+| Emergency lights (fire engine, police Aoba) | N | |
 | Lighting channel (headlights, high beams, rear, interior, dashboard, extra) | U | |
-| Intensity of the selected channel (0 = off, 9 = maximum) | 0–9 (top row or keypad) | |
+| Intensity of the selected channel (0 = off, 9 = maximum; on the headlight channels 0 also switches them off) | 0–9 (top row or keypad) | |
+| Dump truck tipper: raise (green) / lower (red) | Get out, walk to the control panel on the left of the chassis and click the button | |
 | Turn signals left / right (press again to cancel) | Z / X | |
 | Horn (hold) | H | |
 | Ignition on / off | I | |
 | Park a crash target 15 m ahead | G | |
-| Auto/manual gearbox, diff lock | T, L | |
+| Auto/manual gearbox, diff lock | T, ; | |
 | Pause physics | P | |
 | Interaction mode: grab / pull / carry (browser) | O, left mouse, wheel, Q/E, Shift = whole vehicle, [ ] strength | |
 | Menu (vehicles, maps, teleport, cameras, settings) | Tab / M / Esc | Start |
 | Toggle help | F1 | |
+
+**Headlights.** Each vehicle has its own light switch: L turns the
+headlights on and off, Shift+L the high beams, and the number keys still
+set the intensity of the selected channel. The switch stays with the
+vehicle: a car you park with its lights on keeps them on, and AI traffic
+drives with dipped lights after dark. Getting into a vehicle at night
+turns its lights on. Lamps that are torn off or removed light nothing,
+and without a battery the lights are dead. Every lamp unit is built in its
+own frame, so swept-back and slanted headlamps face forward with the car.
+
+**Stability control.** ESC (on by default, in the menu's driving settings
+with ABS and traction control) compares the yaw rate with what the
+steering asks for. It brakes the outer front wheel against a spin or the
+inner rear against a plough, and eases the throttle. It stays out of the
+way below 30 km/h and while the handbrake is pulled.
+
+**Dump truck.** The Ironside 9000 Tipper (`truck_dump`) has a hydraulic
+tipping body: its own node/beam box hinged to the frame at the rear,
+pushed up by a ram from the frame behind the cab, resting on pads on the
+rails when lowered. It arrives loaded with about 3.6 t of rock (separate
+loose bodies that shift, slide and tumble). The controls are two real
+buttons on a yellow panel on the left of the chassis, ahead of the rear
+wheels. Get out (Enter), walk up to the panel and click the **green**
+button to raise the body to about 54° in 12 s, or the **red** one to lower
+it. The pump runs off the engine, so the engine must be running. The
+buttons push in and light up while their movement runs, and they can't be
+pressed from the cab. The tailgate unlatches as the body rises and the
+load slides out. Recovering the truck (R) reloads it.
 
 **Fuel.** Every vehicle has a petrol or diesel tank sized to it: about
 30 L for the Sparrow, 60 L for a family car and over 200 L for trucks.
@@ -298,6 +333,64 @@ that need another part first are greyed out (✕) with the reason.
 Save as many configurations per vehicle as you like, and create, update,
 rename, duplicate, delete and load them. They are kept in the browser and
 survive restarts.
+
+**Disassembly.** The customizer's **Disassembly** tab lists every
+removable component of the vehicle, by category, each with Remove /
+Install:
+* body panels: hood, trunk lid or tailgate, every door, both bumpers, wing
+  and side panels, the roof
+* lights: each headlight and taillight
+* glass and mirrors
+* grille, number plates, exhaust, and every bolt-on extra (wings, bars,
+  racks, ladders)
+* each wheel
+* springs, dampers and anti-roll bars, per axle
+* radiator, battery, air intake, the engine itself
+* seats, dashboard, steering wheel, headliner, interior trim
+
+It also shows the vehicle's mass, power, and installed and removed counts.
+"Strip to the chassis" removes everything except the running gear.
+
+A removed component really leaves the soft body: its nodes, mass and
+collisions go, it vanishes from the model, and what was under it is
+exposed. Parts held on only by it go too, so nothing floats. The systems
+it belonged to stop working:
+* a missing wheel leaves that corner on its mount, and a missing driven
+  wheel spins the open differential
+* without springs the axle sits on its bump stops; without dampers it
+  bounces
+* without the radiator the engine overheats
+* without the battery or the engine nothing runs
+* without the air intake the engine runs rough
+* without the steering wheel nothing steers
+* removed lights lose their lighting channel
+* without seats there is nowhere for a dummy to sit
+
+Removals are saved with the configuration, and removed parts never count
+as damage. For extreme builds the engine slot also has "Stage 3 race
+build" (×2 torque) and "Unlimited" (×4).
+
+**Paint.** The customizer's **Paint** tab changes the body colour and the
+colour of each panel (hood, roof, doors, fenders, quarters, bumpers,
+trunk), and lets you draw on the car: click or drag on the 3D preview
+with the brush, eraser, stripe, rectangle, circle, text, number, symbol
+or pattern tools. Layers can be selected and moved by dragging, resized,
+rotated, recoloured, re-ordered, duplicated or deleted, with undo, and
+*Mirror* repeats a drawing on the other side. Drawings are projected onto
+the car's skin at rest, so they stay on their panel when it dents or
+falls off. Paint is saved with each configuration and goes on the car
+when you drive it. Named **paint designs** are saved separately and can
+be applied to any vehicle.
+
+**Kestrel Aoba** is a fictional early-1990s Japanese four-door family
+sedan: a rounded aero body, flush headlamps, a full-width tail-lamp band,
+a 2.2 L front-drive four and a grey cloth dashboard. It has fourteen
+configurations: Stock, Comfort, Luxury, Sport, Street, Drift, Track,
+Rally, Drag, Off-road, Sleeper, Taxi, Police and Custom. They differ in
+engine (1.8 L to big-turbo V6), gearbox, FWD/RWD/AWD drivetrain, springs
+and ride height, wheels and tyres, weight, and equipment such as a taxi
+sign or a police light bar (N) with a push bar. In tests, 0–100 km/h ranges
+from 12.3 s (Taxi) to 4.3 s (Track).
 
 **Kestrel Tora** is a 1990s Japanese compact family in four bodies on one
 platform:

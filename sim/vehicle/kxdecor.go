@@ -70,19 +70,20 @@ func (bb *BodyBuild) kxHeadlight(l Look, k kit, p Vec3, ys float64) bool {
 		k.box(p.Add(V(0.035, 0, 0)), V(0.004, 0.155, 0.05), QuatIdent, colGlass, "glass")
 		return true
 	case "projector": // swept housing, twin projector lenses, amber corner
-		q := QuatFromAxisAngle(V(0, 0, 1), -ys*0.35)
-		k.box(p, V(0.06, 0.17, 0.045), q, colBlack, "")
+		f := k.sweep(p, ys, 0.35)
+		f.box(V(0, 0, 0), V(0.06, 0.17, 0.045), colBlack, "")
 		for _, dy := range []float64{-0.06, 0.05} {
-			k.cyl(p.Add(V(0.03, dy, 0)), V(1, 0, 0), 0.03, 0.02, colLens, "emit")
+			f.cyl(V(0.06, dy, 0), V(1, 0, 0), 0.03, 0.012, l.Chrome, "")
+			f.cyl(V(0.07, dy, 0), V(1, 0, 0), 0.024, 0.004, colLens, "emit")
 		}
-		k.box(p.Add(V(0.0, -ys*0.15, -0.01)), V(0.03, 0.03, 0.02), q, colAmber, "emit")
+		f.box(V(0.062, ys*0.135, -0.01), V(0.004, 0.03, 0.02), colAmber, "emit")
 		return true
 	case "kx_led": // slim LED units with a light-guide brow
-		q := QuatFromAxisAngle(V(0, 0, 1), -ys*0.35)
-		k.box(p, V(0.05, 0.18, 0.035), q, colBlack, "")
-		k.box(p.Add(V(0.03, 0, 0.025)), V(0.008, 0.17, 0.006), q, colLens, "emit")
+		f := k.sweep(p, ys, 0.35)
+		f.box(V(0, 0, 0), V(0.05, 0.18, 0.035), colBlack, "")
+		f.box(V(0.052, 0, 0.025), V(0.004, 0.17, 0.006), colLens, "emit") // light-guide brow
 		for _, dy := range []float64{-0.08, 0, 0.08} {
-			k.box(p.Add(V(0.035, dy, -0.005)), V(0.01, 0.02, 0.015), q, colLens, "emit")
+			f.box(V(0.054, dy, -0.005), V(0.005, 0.02, 0.015), colLens, "emit")
 		}
 		return true
 	}

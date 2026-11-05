@@ -99,6 +99,7 @@ func main() {
 	mux.HandleFunc("/api/frame", s.handleFrame)
 	mux.HandleFunc("/api/kx", handleKX)
 	mux.HandleFunc("/api/custom", handleCustom)
+	mux.HandleFunc("/api/parts", handleParts)
 	mux.HandleFunc("/api/kx/specs", handleKXSpecs)
 
 	url := "http://" + *addr
@@ -338,10 +339,12 @@ func (s *server) handleTopology(rw http.ResponseWriter, r *http.Request) {
 	}
 	v := vehicle.New(d, Vec3{}, 0)
 	tris := make([]int32, 0, len(v.Body.Tris)*3)
-	mats := make([]int, 0, len(v.Body.Tris)) // ints: []uint8 would encode as base64
+	mats := make([]int, 0, len(v.Body.Tris))    // ints: []uint8 would encode as base64
+	triPart := make([]int, 0, len(v.Body.Tris)) // body part of each triangle (per-panel paint)
 	for _, t := range v.Body.Tris {
 		tris = append(tris, t.A, t.B, t.C)
 		mats = append(mats, int(t.Material))
+		triPart = append(triPart, t.Part)
 	}
 	eye, hood := v.CameraPoints()
 	sh := d.Shape
@@ -363,12 +366,16 @@ func (s *server) handleTopology(rw http.ResponseWriter, r *http.Request) {
 	// Wheels at rest (for previews): hub, radius, width.
 	var wheels [][5]float64
 	for _, wh := range v.Wheels {
+		if wh.Detached { // removed in this configuration
+			continue
+		}
 		h := wh.RestHub()
 		wheels = append(wheels, [5]float64{h.X, h.Y, h.Z, wh.Def.Radius, wh.Def.Width})
 	}
 	writeJSON(rw, map[string]any{
-		"wheels": wheels, "nodePart": nodePart, "bolt": string(bolt),
-		"def": d.ID, "name": d.Name, "nodes": len(v.Body.Nodes), "tris": tris, "mats": mats,
+		"struts": tipStruts(v), "buttonReach": buttonReach,
+		"wheels": wheels, "nodePart": nodePart, "bolt": string(bolt), "removed": v.RemovedNodes(), "hidden": hiddenTris(v),
+		"def": d.ID, "name": d.Name, "nodes": len(v.Body.Nodes), "tris": tris, "mats": mats, "triPart": triPart,
 		"color": d.Color, "eye": eye, "hood": hood, "rest": rest,
 		"anchors": b.Anchors, "decor": b.Decor, "interior": d.Look.Cabin,
 		"rim": d.Look.RimColor, "spokes": d.Look.Spokes,
@@ -429,10 +436,25 @@ type vehicleState struct {
 	Towing  int32        `json:"towing,omitempty"` // the vehicle coupled to this one (truck <-> trailer)
 	Traffic bool         `json:"traffic,omitempty"`
 	Paint   *[3]float32  `json:"paint,omitempty"` // traffic cars' own colour
+	Head    bool         `json:"head,omitempty"`  // headlights switched on
+	High    bool         `json:"high,omitempty"`  // high beams
+	Tip     *tipState    `json:"tip,omitempty"`   // dump truck tipping body
+}
+
+// tipState is a dump truck's tipper for the client: ram extension, the
+// command running (+1 raising, -1 lowering), the body angle and how long
+// each button (raise, lower) still shows pressed.
+type tipState struct {
+	Pos     float32    `json:"pos"`
+	Cmd     int        `json:"cmd"`
+	Angle   float32    `json:"angle"`
+	Pressed [2]float32 `json:"pressed"`
 }
 
 type debrisState struct {
 	ID     int32     `json:"id"`
+	Owner  int32     `json:"owner"`           // vehicle it came from (its livery stays on it)
+	Cargo  bool      `json:"cargo,omitempty"` // a piece of load (rock): drawn as a lump, not from the vehicle mesh
 	Def    string    `json:"def"`
 	Name   string    `json:"name"`
 	Orig   []int32   `json:"orig,omitempty"`
@@ -515,6 +537,15 @@ func (s *server) handleFrame(rw http.ResponseWriter, r *http.Request) {
 		w.With(id, func(v *vehicle.Vehicle) {
 			st := vehicleState{ID: id, Def: v.Def.ID, Nodes: make([]float32, 0, len(v.Body.Nodes)*3), Asleep: asleep, Towing: towing[id]}
 			if c := s.traffic.IsTraffic(id); c != nil {
+				v.Lights.Head = world.IsNight(w.Hour()) // traffic drives with dipped lights after dark
+			}
+			st.Head, st.High = v.Lights.Head, v.Lights.High
+			if v.HasTipper() {
+				pos, c := v.TipperState()
+				pr := v.ButtonPressed()
+				st.Tip = &tipState{Pos: float32(pos), Cmd: c, Angle: float32(v.TipperAngle()), Pressed: [2]float32{float32(pr[0]), float32(pr[1])}}
+			}
+			if c := s.traffic.IsTraffic(id); c != nil {
 				st.Traffic = true
 				if c.Tint {
 					p := c.Paint
@@ -570,7 +601,7 @@ func (s *server) handleFrame(rw http.ResponseWriter, r *http.Request) {
 	s.updateFuel(w, req.Refuel, resp)
 	var ds []debrisState
 	for _, d := range w.Debris() {
-		st := debrisState{ID: d.ID, Def: d.Def, Name: d.Name, Orig: d.Orig, Asleep: d.Asleep()}
+		st := debrisState{ID: d.ID, Owner: d.Owner, Cargo: d.Cargo, Def: d.Def, Name: d.Name, Orig: d.Orig, Asleep: d.Asleep()}
 		for _, n := range d.Body.Nodes {
 			st.Nodes = append(st.Nodes, float32(n.Pos.X), float32(n.Pos.Y), float32(n.Pos.Z))
 		}
@@ -674,11 +705,12 @@ func telemetryJSON(v *vehicle.Vehicle) map[string]any {
 		"gear": t.Gear, "automatic": t.Automatic, "throttle": t.Throttle, "brake": t.Brake, "clutch": t.Clutch,
 		"engineHealth": t.EngineHealth, "engineTemp": t.EngineTemp, "coolant": t.Coolant,
 		"damage": t.Damage, "latG": t.LatG, "longG": t.LongG, "abs": t.ABSActive, "tcs": t.TCSActive,
+		"esc": v.ESCActive(), "structure": v.Damage.Structure,
 		"odometer": t.Odometer, "parts": v.Damage.Parts, "wheels": wheels, "detached": detachedParts(v),
-		"slip": maxSlip, "contact": contact, "surfaces": surfaces, "ignition": !v.KeyOff,
+		"slip": maxSlip, "contact": contact, "surfaces": surfaces, "ignition": !v.KeyOff, "noExhaust": v.NoExhaust,
 		"fuel": v.Fuel, "tank": v.Def.Tank(), "fuelRate": v.FuelRate, "diesel": v.Def.Diesel(),
 		"options": map[string]bool{
-			"abs": v.Assists.ABS, "tcs": v.Assists.TCS, "steer_assist": v.Assists.SteerAssist,
+			"abs": v.Assists.ABS, "tcs": v.Assists.TCS, "steer_assist": v.Assists.SteerAssist, "esc": v.Assists.ESC,
 			"arcade_reverse": v.Assists.ArcadeReverse, "automatic": v.PT.Automatic,
 			"diff_lock": v.DiffLocked(), "auto_clutch": v.PT.AutoClutch,
 		},
@@ -724,6 +756,9 @@ func (s *server) command(cmd, arg string, val float64) {
 			case "tcs":
 				v.Assists.TCS = !v.Assists.TCS
 				on = v.Assists.TCS
+			case "esc":
+				v.Assists.ESC = !v.Assists.ESC
+				on = v.Assists.ESC
 			case "steer_assist":
 				v.Assists.SteerAssist = !v.Assists.SteerAssist
 				on = v.Assists.SteerAssist
@@ -894,6 +929,17 @@ func (s *server) command(cmd, arg string, val float64) {
 		}
 	case "abort_mission":
 		s.missions.Abort("Mission abandoned.")
+	case "tipper": // a dump truck's control buttons (arg raise | lower, val = truck id), pressed on foot
+		s.pressTipper(int32(val), arg == "raise")
+	case "lights": // L: headlights (arg head | high | on | off)
+		if s.walker != nil {
+			return
+		}
+		w.With(s.player, func(v *vehicle.Vehicle) {
+			if !v.SetLights(arg) {
+				s.say("No battery: the lights are dead")
+			}
+		})
 	case "ignition": // I: the driver's ignition switch
 		if s.walker != nil {
 			s.say("You're on foot")
@@ -1039,6 +1085,34 @@ func (s *server) reachableCar() (int32, bool) {
 	return best, best != 0
 }
 
+// buttonReach is how far from a tipper button a player on foot can press it.
+const buttonReach = 2.2
+
+// pressTipper presses a dump truck's raise (green) or lower (red) button.
+// The buttons are on the outside of the chassis: you have to get out and
+// walk up to them.
+func (s *server) pressTipper(id int32, raise bool) {
+	if s.walker == nil {
+		s.say("The tipper buttons are outside: get out of the truck (Enter) and walk up to them")
+		return
+	}
+	eye := s.walker.Pos.Add(V(0, 0, 1.6))
+	s.w.With(id, func(v *vehicle.Vehicle) {
+		if !v.HasTipper() {
+			return
+		}
+		if d := v.TipperButton(raise).Sub(eye).Len(); d > buttonReach+0.6 {
+			s.say("Walk up to the control panel to press its buttons")
+			return
+		}
+		dir := -1
+		if raise {
+			dir = 1
+		}
+		s.say(v.OperateTipper(dir))
+	})
+}
+
 // enterExit climbs out of the current vehicle, or into the one in reach.
 func (s *server) enterExit() {
 	w := s.w
@@ -1076,15 +1150,28 @@ func (s *server) enterExit() {
 		s.say("Stop first.")
 		return
 	}
-	// Driver's side if there's room, else the other side.
-	for _, side := range []float64{1, -1} {
+	// Driver's side if there's room and the door opens, else the other side.
+	var jam map[string]bool
+	w.With(s.player, func(v *vehicle.Vehicle) {
+		jam = map[string]bool{}
+		for _, d := range v.Damage.Structure.JammedDoors {
+			jam[d] = true
+		}
+	})
+	sides, msg := []float64{1, -1}, "You get out (Enter at a door to get back in)"
+	if jam["door_fl"] && !jam["door_fr"] {
+		sides, msg = []float64{-1, 1}, "The driver's door is jammed: you climb out the other side"
+	} else if jam["door_fl"] && jam["door_fr"] {
+		msg = "Both front doors are jammed: you kick out through the window"
+	}
+	for i, side := range sides {
 		p := pos.Add(left.Scale(side * (hw + 0.6))).Sub(fwd.Scale(0.2))
 		p.Z = w.Env.Terrain.Height(p.X, p.Y)
-		if len(w.Env.SideContacts(p.Add(V(0, 0, 1)), 0.3, nil)) == 0 || side < 0 {
+		if len(w.Env.SideContacts(p.Add(V(0, 0, 1)), 0.3, nil)) == 0 || i == len(sides)-1 {
 			s.walker = &forest.Walker{Pos: p, Yaw: math.Atan2(fwd.Y, fwd.X)}
 			s.walkT = w.SimTime()
 			if s.forest == nil {
-				s.say("You get out (Enter at a door to get back in)")
+				s.say(msg)
 			}
 			return
 		}
@@ -1275,3 +1362,28 @@ func (s *server) updateFuel(w *world.World, refuel bool, resp map[string]any) {
 	}
 	resp["fuelInfo"] = info
 }
+
+// hiddenTris lists the skin triangles a configuration removed (windows).
+func hiddenTris(v *vehicle.Vehicle) []int {
+	var out []int
+	for i, t := range v.Body.Tris {
+		if t.Hidden {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// handleParts lists every removable component of a vehicle configuration
+// (?id=sedan@...), by category, for the disassembly menu.
+func handleParts(rw http.ResponseWriter, r *http.Request) {
+	d, err := vehicle.Lookup(r.URL.Query().Get("id"))
+	if err != nil {
+		http.Error(rw, err.Error(), http.StatusNotFound)
+		return
+	}
+	writeJSON(rw, map[string]any{"parts": vehicle.RemovableParts(d), "removed": d.Removed})
+}
+
+// tipStruts lists a vehicle's hydraulic rams (node pairs) for the client.
+func tipStruts(v *vehicle.Vehicle) [][2]int32 { return v.Struts() }

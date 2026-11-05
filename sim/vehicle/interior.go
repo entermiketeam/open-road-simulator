@@ -64,6 +64,8 @@ func (bb *BodyBuild) interior(def *Def) {
 		"tora_o":     {0.19, 0.022, 0.38, 3, colBlack, V3c(0.18, 0.17, 0.14), V3c(0.1, 0.1, 0.09), 4, false, "console_transfer", 3},
 		"kx80":       {0.185, 0.02, 0.3, 3, V3c(0.05, 0.05, 0.055), V3c(0.11, 0.11, 0.13), V3c(0.07, 0.07, 0.08), 4, false, "console", 3},
 		"kx00":       {0.18, 0.026, 0.22, 3, colBlack, V3c(0.04, 0.04, 0.045), V3c(0.07, 0.07, 0.075), 3, false, "console", 3},
+		"aoba":       {0.19, 0.022, 0.36, 4, V3c(0.2, 0.2, 0.21), scaleCol(l.Cabin, 0.75), scaleCol(l.Cabin, 0.5), 4, false, "console", 2},
+		"aoba_lux":   {0.19, 0.022, 0.36, 4, V3c(0.3, 0.17, 0.08), scaleCol(l.Cabin, 0.8), V3c(0.32, 0.18, 0.08), 4, false, "console", 2},
 		"micro":      {0.19, 0.014, 0.8, 2, V3c(0.85, 0.82, 0.72), V3c(0.42, 0.72, 0.62), scaleCol(l.Cabin, 0.9), 2, true, "dash", 3},
 	}[l.Interior]
 
@@ -72,6 +74,9 @@ func (bb *BodyBuild) interior(def *Def) {
 	dashRear := eye.X + 0.5
 	dashFront := sh.CabinFront - 0.02
 	dashTop := belt + 0.04
+	// Every section is a removable component (decor group, see remove.go).
+	defer func() { bb.group = "" }()
+	bb.group = "dashboard"
 	// --- Dashboard: main body, top pad and lower knee panel.
 	k.box(V((dashRear+dashFront)/2, 0, dashTop-0.16), V((dashFront-dashRear)/2, sh.HalfWidth-0.04, 0.16), QuatIdent, cs.dashCol, "")
 	k.box(V((dashRear+dashFront)/2+0.03, 0, dashTop+0.01), V((dashFront-dashRear)/2, sh.HalfWidth-0.06, 0.025), QuatIdent, cs.dashTop, "")
@@ -82,6 +87,7 @@ func (bb *BodyBuild) interior(def *Def) {
 	}
 	k.box(V(dashRear-0.01, 0, dashTop-0.22), V(0.015, 0.14, 0.1), QuatIdent, scaleCol(cs.dashCol, 0.6), "")
 
+	bb.group = "steering_wheel"
 	// --- Steering column, wheel and hub (rotate with steering).
 	axis := V(-math.Cos(cs.wheelTilt), 0, math.Sin(cs.wheelTilt)) // towards the driver
 	wc := V(eye.X+0.42, eye.Y, eye.Z-0.3)
@@ -117,6 +123,7 @@ func (bb *BodyBuild) interior(def *Def) {
 		}
 	}
 
+	bb.group = "dashboard"
 	// --- Instrument cluster behind the wheel, with live needles.
 	gc := V(eye.X+0.62, eye.Y, eye.Z-0.16)
 	if baseStyle(l.Interior) == "commercial" {
@@ -157,6 +164,7 @@ func (bb *BodyBuild) interior(def *Def) {
 		gauge(gc.Add(V(0, -0.05, -0.05)), 0.025, "")
 	}
 
+	bb.group = "seats"
 	// --- Seats.
 	seatA := bb.kit(bb.stationAnchor(eye.X-0.1, false))
 	seat := func(y, halfW float64, col [3]float32, bolster bool) {
@@ -214,8 +222,10 @@ func (bb *BodyBuild) interior(def *Def) {
 	}
 
 	// --- Floor, tunnel, pedals and shifter.
+	bb.group = "trim"
 	fk := bb.kit(bb.stationAnchor(eye.X+0.2, false))
 	fk.box(V(eye.X+0.1, 0, floor-0.02), V(0.9, sh.HalfWidth-0.06, 0.012), QuatIdent, scaleCol(l.Cabin, 0.45), "")
+	bb.group = "" // pedals stay: they are how the car is driven
 	pedal := func(y float64, tag string, w float64) {
 		p := V(eye.X+0.85, y, floor+0.14)
 		d := fk.box(p, V(0.012, w, 0.05), QuatFromAxisAngle(V(0, 1, 0), -0.5), V3c(0.15, 0.15, 0.16), "")
@@ -227,6 +237,7 @@ func (bb *BodyBuild) interior(def *Def) {
 	if cs.pedals == 3 {
 		pedal(eye.Y+0.16, "pedal_clutch", 0.04)
 	}
+	bb.group = "trim"
 	tunnelX := eye.X + 0.15
 	switch cs.shifter {
 	case "column":
@@ -249,6 +260,7 @@ func (bb *BodyBuild) interior(def *Def) {
 		k.sphere(V(dashRear-0.13, -0.05, dashTop-0.19), 0.025, colBlack, "")
 	}
 
+	bb.group = "headliner"
 	// --- Headliner, rear-view mirror, sun visors.
 	rk := bb.kit(bb.stationAnchor((sh.RoofFront+sh.RoofRear)/2, true))
 	rlen := (sh.RoofFront - sh.RoofRear) / 2
@@ -262,6 +274,7 @@ func (bb *BodyBuild) interior(def *Def) {
 		fr.box(V(sh.RoofFront-0.12, y, sh.RoofZ-0.05), V(0.1, 0.17, 0.01), QuatIdent, scaleCol(l.Cabin, 1.1), "")
 	}
 
+	bb.group = "trim"
 	// --- Style-specific details.
 	switch baseStyle(l.Interior) {
 	case "vintage": // wood dash strip, chrome radio, ashtray

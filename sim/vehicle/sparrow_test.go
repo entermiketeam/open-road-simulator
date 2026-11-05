@@ -71,3 +71,28 @@ func TestSparrowCharacter(t *testing.T) {
 		t.Fatal("upgrade must be a modified copy, leaving the base definition alone")
 	}
 }
+
+// The Sparrow's box front is real structure: a flat hood (no crown, no
+// taper), a square full-width fascia, and it crumples in a frontal crash
+// like any other nose while the rear stays intact.
+func TestSparrowBoxFront(t *testing.T) {
+	d, _ := Lookup("sparrow")
+	bb := buildFor(d)
+	nose := bb.sts[len(bb.sts)-1]
+	if math.Abs(nose.topZ-d.Shape.NoseZ) > 0.01 || d.Shape.HoodZ-d.Shape.NoseZ > 0.05 {
+		t.Fatalf("hood not flat: nose top %.2f, hood %.2f", nose.topZ, d.Shape.HoodZ)
+	}
+	if nose.hw < d.Shape.HalfWidth*0.99 {
+		t.Fatalf("front face tapers: %.2f of %.2f", nose.hw, d.Shape.HalfWidth)
+	}
+	if h := nose.topZ - nose.floorZ; h < 0.45 {
+		t.Fatalf("front face only %.2f m tall", h)
+	}
+	v := crash(t, "sparrow", 40)
+	if v.Damage.Parts[PartFrontBumper] < 0.05 || v.Damage.Parts[PartHood] < 0.02 {
+		t.Fatalf("box front not damaged: bumper %.2f hood %.2f", v.Damage.Parts[PartFrontBumper], v.Damage.Parts[PartHood])
+	}
+	if v.Damage.Parts[PartRearBumper] > 0.02 {
+		t.Fatal("rear damaged by a frontal crash")
+	}
+}

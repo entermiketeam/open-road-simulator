@@ -223,8 +223,12 @@ func TestGrabPartHoldStillKeepsItOn(t *testing.T) {
 	for _, def := range vehicle.IDs() {
 		w := mustWorld(t)
 		id, _ := w.SpawnAt(def, V(-100, -60, 0), 0)
-		steps(w, 0.5)
 		v := w.Vehicle(id)
+		if v.HasTipper() {
+			steps(w, 2) // a loaded dump truck is still settling under its rock at 0.5 s
+		} else {
+			steps(w, 0.5)
+		}
 		// The node of each part farthest from that part's centroid.
 		far := map[string]int32{}
 		for i := range v.Body.Nodes {
@@ -247,8 +251,14 @@ func TestGrabPartHoldStillKeepsItOn(t *testing.T) {
 				t.Fatalf("%s: could not grab %s", def, label)
 			}
 			steps(w, 0.6)
-			if n := len(w.Debris()); n > 0 {
-				t.Fatalf("%s: holding %s still tore off %d piece(s), first %s", def, label, n, w.Debris()[0].Name)
+			var torn []string // pieces of the vehicle (a dump truck's rock load doesn't count)
+			for _, d := range w.Debris() {
+				if !d.Cargo {
+					torn = append(torn, d.Name)
+				}
+			}
+			if len(torn) > 0 {
+				t.Fatalf("%s: holding %s still tore off %d piece(s), first %s", def, label, len(torn), torn[0])
 			}
 			w.EndGrab()
 			steps(w, 0.2)

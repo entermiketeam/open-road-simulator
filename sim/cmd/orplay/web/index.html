@@ -92,6 +92,17 @@
   #srpanel button { background: #232733; color: #eee; border: 1px solid #3a4050; border-radius: 6px; padding: 6px 10px; margin: 2px; cursor: pointer; font-size: 12px; }
   #srpanel button.sel { background: #ff6a3d; border-color: #ff6a3d; color: #111; font-weight: 700; }
   #srpanel button:disabled { opacity: 0.4; }
+  #btnhint { position: absolute; left: 50%; bottom: 120px; transform: translateX(-50%); font-size: 13px; padding: 8px 14px; max-width: 70vw; text-align: center; }
+  #srpanel h3 { font-size: 12px; color: #ffa21a; margin: 12px 0 4px; } #srpanel h3 span { color: #888; font-weight: 400; font-size: 11px; }
+  .srpaint .srprow { font-size: 12px; margin: 4px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .srpaint input[type=color] { width: 34px; height: 24px; border: 0; padding: 0; background: none; }
+  .srpaint input[type=range] { width: 90px; } .srpaint input:not([type]) , .srpaint select { background: #1a1d26; color: #eee; border: 1px solid #3a4050; border-radius: 4px; padding: 3px; }
+  .srpanels { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; font-size: 11px; } .srpanels label { display: flex; align-items: center; justify-content: space-between; }
+  .srpaint summary { cursor: pointer; font-size: 12px; margin: 6px 0; }
+  .srtools button { padding: 4px 7px !important; } .srlayers { max-height: 150px; overflow-y: auto; border: 1px solid #2a2f3b; border-radius: 6px; }
+  .srlayer { font-size: 11px; padding: 4px 6px; cursor: pointer; display: flex; gap: 6px; align-items: center; } .srlayer.sel { background: #3a2a22; }
+  .srlayer span { width: 12px; height: 12px; border-radius: 3px; border: 1px solid #666; display: inline-block; }
+  .srlprops { border: 1px solid #ff6a3d55; border-radius: 6px; padding: 6px; margin-top: 6px; font-size: 12px; }
   #srpanel .srdesc { font-size: 12px; opacity: 0.75; margin: 8px 0; min-height: 16px; }
   #srpanel table { width: 100%; font-size: 12px; border-collapse: collapse; }
   #srpanel td { padding: 3px 0; border-bottom: 1px solid #22252e; } #srpanel td:first-child { opacity: 0.6; width: 38%; }
@@ -104,6 +115,13 @@
   #srpanel .srtabs button { min-width: 80px; } #srpanel label.mod { color: #ffa21a; }
   #srpanel .srsave { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; }
   #srpanel .srsave input { background: #232733; color: #eee; border: 1px solid #3a4050; border-radius: 5px; padding: 5px; font-size: 12px; width: 120px; }
+  #srpanel .srdsum { font-size: 12px; margin: 4px 0 6px; } #srpanel .srdsum b { color: #ffa21a; }
+  #srpanel .srdcat { margin: 10px 0 2px; font-size: 12px; color: #8fb3d9; letter-spacing: 1px; text-transform: uppercase; }
+  #srpanel .srdcat button { font-size: 10px; padding: 2px 6px; text-transform: none; letter-spacing: 0; }
+  #srpanel .srdrow { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 1px 0; }
+  #srpanel .srdrow .nm { flex: 1; } #srpanel .srdrow .kg { opacity: 0.55; width: 52px; text-align: right; }
+  #srpanel .srdrow button { width: 64px; padding: 2px 4px; } #srpanel .srdrow.off .nm { color: #ff8a6a; }
+  #srpanel .srdeff { font-size: 11px; color: #ffb38a; opacity: 0.8; margin: 0 0 3px 16px; }
   #garage .gkx { font-size: 10px; color: #ff6a3d; letter-spacing: 1px; margin-top: 2px; }
   #menu .mapcat { font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: #8fb3d9; margin: 10px 0 2px; }
   #clickhint { position: fixed; bottom: 50%; left: 50%; transform: translate(-50%, 50%); font-size: 13px; opacity: 0.8; pointer-events: none; }
@@ -118,8 +136,9 @@
   <b>C</b> camera &nbsp; <b>drag mouse</b> look &nbsp; <b>R</b> recover &nbsp; <b>Backspace</b> respawn<br>
   <b>Enter</b> get out / in &nbsp; <b>J</b> vehicle select &nbsp; <b>G</b> park a crash target &nbsp; <b>M</b> crash test dummy &nbsp; <b>V</b> dummy in seat<br>
   <b>Z/X</b> turn signals &nbsp; <b>H</b> horn &nbsp; <b>I</b> ignition &nbsp; <b>K</b> hitch trailer &nbsp; <b>N</b> emergency lights<br>
-  <b>Y</b> refuel (at a pump) &nbsp; <b>U</b> lighting channel &nbsp; <b>0-9</b> its intensity (0 = off) &nbsp; <b>J</b> → Kestrel KX showroom<br>
-  <b>O</b> interaction mode (grab &amp; pull vehicles/parts) &nbsp; <b>L</b> diff lock<br>
+  <b>L</b> headlights on/off (<b>Shift+L</b> high beams) &nbsp; <b>Y</b> refuel (at a pump)<br>
+  <b>U</b> lighting channel &nbsp; <b>0-9</b> its intensity (0 = off) &nbsp; <b>J</b> → Kestrel KX showroom<br>
+  <b>O</b> interaction mode (grab &amp; pull vehicles/parts) &nbsp; <b>;</b> diff lock<br>
   <b>P</b> pause &nbsp; <b>F</b> FPS &nbsp; <b>Tab/Esc</b> menu (rebind keys) &nbsp; <b>F1</b> hide help
 </div>
 <div id="status" class="panel"></div>
@@ -137,5 +156,6 @@
 <div id="showroom"><div id="srview"></div><div id="srpanel"></div></div>
 <div id="loading">Loading Open Road Simulator...</div>
 <script src="app.js"></script>
+<script src="paint.js"></script>
 </body>
 </html>

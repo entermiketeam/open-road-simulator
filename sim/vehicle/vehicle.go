@@ -32,6 +32,7 @@ type Assists struct {
 	TCS           bool `json:"tcs"`
 	ArcadeReverse bool `json:"arcade_reverse"` // automatic: hold brake at a stop to reverse
 	SteerAssist   bool `json:"steer_assist"`   // reduce steering lock at speed
+	ESC           bool `json:"esc"`            // stability control: brakes single wheels against a spin or plough
 }
 
 // Vehicle is one simulated vehicle.
@@ -62,6 +63,9 @@ type Vehicle struct {
 	// cannot run, whatever gameplay allows; switching it on cranks the
 	// starter. It survives Reset, like a key left in the off position.
 	KeyOff bool
+	// Lights is the driver's light switch (headlights, high beams). Each
+	// vehicle keeps its own; it survives Reset like the ignition key.
+	Lights LightSwitch
 	// Fuel in the tank (L), and FuelScale: how fast this vehicle uses it
 	// (1 realistic, 0 none: traffic, or fuel turned off in the settings).
 	Fuel, FuelScale float64
@@ -78,6 +82,8 @@ type Vehicle struct {
 	reverseT float64 // arcade reverse timer
 	absOn    []bool
 	tcsCut   float64
+	escT     [8]float64 // stability-control brake torque per wheel (N·m)
+	escAct   bool
 	absAct   bool
 	tcsAct   bool
 	time     float64
@@ -95,20 +101,35 @@ type Vehicle struct {
 	spawnPos Vec3
 	spawnYaw float64
 	restCOM  Vec3
+
+	// Components removed by the configuration (remove.go).
+	removedPart                   [NumParts]bool
+	noBattery                     bool // battery removed: no electrics (lights)
+	tip                           tipperState
+	bendBase                      map[int32]Vec3 // settled frame shape (structure.go)
+	preBroken                     map[int32]bool // beams broken by removing components (not damage)
+	noEngine, noSteer, noRadiator bool
+	rough, noSeats                bool
+	NoExhaust                     bool // exhaust removed: renderers play it louder
 }
 
 // New builds a vehicle from a definition at pos (ground level) and yaw.
 func New(def *Def, pos Vec3, yaw float64) *Vehicle {
-	v := &Vehicle{Def: def, Assists: Assists{ABS: true, TCS: true, ArcadeReverse: true, SteerAssist: true}}
+	v := &Vehicle{Def: def, Assists: Assists{ABS: true, TCS: true, ArcadeReverse: true, SteerAssist: true, ESC: true}}
 	v.build = buildFor(def)
 	v.Body = v.build.Body
+	v.applyRemovals()
 	v.Frame = softbody.NewFrame(v.Body, v.build.RefNodes)
 	v.restCOM = v.Body.CenterOfMass() // body is still in rest pose here
 	v.PT = pt.New(&def.Powertrain)    // starts in neutral
 	v.setupWheels()
+	v.removeWheels()
 	v.place(pos, yaw)
 	v.spawnPos, v.spawnYaw = pos, yaw
 	v.coolant, v.EngineTemp = 1, 85
+	if v.noRadiator {
+		v.coolant = 0
+	}
 	v.Fuel, v.FuelScale = def.Tank(), 1
 	if def.Category == CategoryTrailer {
 		v.Input.Handbrake = 1 // parked until a truck takes it
@@ -119,15 +140,20 @@ func New(def *Def, pos Vec3, yaw float64) *Vehicle {
 func buildFor(def *Def) *BodyBuild {
 	unsprung := 2 * (def.Front.WheelMass + def.Rear.WheelMass)
 	arch := math.Max(def.Front.Radius, def.Rear.Radius) + 0.1
+	sprung := def.Mass - unsprung - removedDecorMass(def) // removed seats, dashboard... take their weight
 	bb := BuildBody(def.Shape, BaseStructure(def.Stiffness, def.Strength),
-		def.Mass-unsprung, def.EngineMass, def.EngineX, arch)
+		sprung, def.EngineMass, def.EngineX, arch)
+	bb.paint = def.Color
 	bb.addParts(def)
+	if def.Tipper != nil {
+		bb.buildTipper(def)
+	}
 	if def.Category != CategoryTrailer {
 		bb.interior(def)
 		bb.engineBay(def)
 	}
 	bb.towGear(def)
-	bb.finalize(def.Mass-unsprung, def.EngineMass)
+	bb.finalize(sprung, def.EngineMass)
 	return bb
 }
 
@@ -138,6 +164,9 @@ func (v *Vehicle) setupWheels() {
 	var com Vec3
 	m := 0.0
 	for i := range b.Nodes {
+		if b.Nodes[i].Disabled { // removed components carry nothing
+			continue
+		}
 		com = com.MulAdd(b.Nodes[i].Rest, b.Nodes[i].Mass)
 		m += b.Nodes[i].Mass
 	}
@@ -165,12 +194,18 @@ func (v *Vehicle) setupWheels() {
 			w.staticLoad = sprungW + ad.WheelMass*g
 			w.staticS = ad.StaticFrac * ad.Travel
 			w.preload = math.Max(0, sprungW-ad.SpringK*w.staticS)
-			if w.preload == 0 {
+			designS := w.staticS // the wheel mounts where the factory springs would hold it
+			if ad.SpringK <= 0 { // springs removed: the axle sinks onto its bump stops
+				w.preload = 0
+				x := 0.015 * (math.Sqrt(1+4*sprungW/(ad.BumpStopK*0.03)) - 1)
+				w.staticS = math.Min(ad.Travel, ad.Travel-0.03+math.Min(x, 0.03))
+			} else if w.preload == 0 {
 				w.staticS = sprungW / ad.SpringK
+				designS = w.staticS
 			}
 			tireDefl := w.staticLoad / ad.Tire.VerticalK
 			hub := V(x, ss*ad.HalfTrack, ad.Radius-tireDefl)
-			w.mountLocal = hub.Add(V(0, 0, ad.Travel-w.staticS))
+			w.mountLocal = hub.Add(V(0, 0, ad.Travel-designS))
 			w.S = w.staticS
 			v.Wheels = append(v.Wheels, w)
 			v.ptWheels = append(v.ptWheels, pt.Wheel{
@@ -212,12 +247,13 @@ func (v *Vehicle) Reset(e *env.Environment, atSpawn bool) {
 			pos.Z = e.Ground(V(pos.X, pos.Y, pos.Z+50)).Point.Z + 0.3
 		}
 	}
-	id, assists, auto, lock, keyOff := v.ID, v.Assists, v.PT.Automatic, v.diffLock, v.KeyOff
+	id, assists, auto, lock, keyOff, lights := v.ID, v.Assists, v.PT.Automatic, v.diffLock, v.KeyOff, v.Lights
 	fuel, fuelScale := v.Fuel, v.FuelScale // recovering is not a free refill
 	spawnPos, spawnYaw := v.spawnPos, v.spawnYaw
 	*v = *New(v.Def, pos, yaw)
 	v.ID, v.Assists = id, assists
 	v.Fuel, v.FuelScale = fuel, fuelScale
+	v.Lights = lights
 	if keyOff { // the key stays off: the repaired car comes back with the engine stopped
 		v.KeyOff, v.ignOff = true, true
 		v.PT.Engine.Omega = 0
@@ -258,6 +294,7 @@ func (v *Vehicle) Substep(dt float64, e *env.Environment, g Vec3) {
 		w.frame.Update(b)
 	}
 	b.AccumulateBeams()
+	v.panelAero()
 
 	// Aerodynamics: drag on all nodes, downforce through the axles.
 	vel := v.Frame.V
@@ -273,6 +310,7 @@ func (v *Vehicle) Substep(dt float64, e *env.Environment, g Vec3) {
 		v.trailerStep(dt, e)
 	}
 	v.updateControls(dt)
+	v.tipperStep(dt)
 
 	// Wheels and suspension.
 	we := &wheelEnv{env: e, body: b, gravity: g, dt: dt}
@@ -286,6 +324,9 @@ func (v *Vehicle) Substep(dt float64, e *env.Environment, g Vec3) {
 		pw.BrakeScale = 1
 		if v.absOn[i] {
 			pw.BrakeScale = 0.25
+		}
+		if i < len(v.escT) && v.escT[i] > 0 && w.Contact { // stability control brakes this wheel
+			pw.Resist += v.escT[i] // acts like extra brake torque on that wheel only
 		}
 	}
 
@@ -306,6 +347,9 @@ func (v *Vehicle) Substep(dt float64, e *env.Environment, g Vec3) {
 		v.PT.Engine.Health *= v.Ignition.Power
 	}
 	v.PT.Engine.Misfire = math.Max(math.Max(misfire, v.Ignition.Misfire), v.fuelMisfire())
+	if v.rough { // no air intake
+		v.PT.Engine.Misfire = math.Max(v.PT.Engine.Misfire, 0.25)
+	}
 	v.PT.Step(dt, v.ptWheels, in)
 	if !off {
 		v.burnFuel(dt)
@@ -338,6 +382,9 @@ func (v *Vehicle) updateControls(dt float64) {
 	def := v.Def
 	speed := v.Frame.V.Len()
 	target := Clamp(v.Input.Steer, -1, 1)
+	if v.noSteer { // steering wheel removed: nothing turns the rack
+		target = 0
+	}
 	if v.Assists.SteerAssist {
 		target *= 1 / (1 + speed*speed/900) // ~50% lock at 30 m/s
 		// Vehicles that roll over easily also cap the steering angle at the
@@ -348,7 +395,7 @@ func (v *Vehicle) updateControls(dt float64) {
 		}
 	}
 	v.steer = MoveTowards(v.steer, target, def.SteerSpeed/def.MaxSteer*dt)
-	delta := v.steer * def.MaxSteer
+	delta := v.steer * def.MaxSteer * (1 - 0.45*v.Damage.Structure.Rack) // a bent rack loses lock
 	// Ackermann geometry: inner wheel steers more.
 	wb := def.Shape.Wheelbase
 	for _, w := range v.Wheels {
@@ -405,6 +452,8 @@ func (v *Vehicle) updateControls(dt float64) {
 	} else {
 		v.tcsCut = 0
 	}
+
+	v.stability(delta, speed)
 
 	// Arcade reverse for the automatic: hold brake at a standstill.
 	if v.PT.Automatic && v.Assists.ArcadeReverse && !v.PT.Shifting {

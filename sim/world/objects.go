@@ -24,6 +24,7 @@ type Debris struct {
 	Orig   []int32 // original vehicle node index of each node
 	Wheel  *vehicle.WheelPiece
 	Body   *softbody.Body
+	Cargo  bool // a piece of load (rock), not a part of its vehicle
 	asleep bool
 	still  float64
 	age    float64
@@ -292,7 +293,73 @@ func (w *World) sleepOf(v *vehicle.Vehicle) *vehicleSleep {
 // idle reports whether nobody is driving the vehicle (the handbrake may be on).
 func idle(v *vehicle.Vehicle) bool {
 	in := v.Input
-	return in.Throttle < 0.01 && in.Brake < 0.01 && math.Abs(in.Steer) < 0.01 && !v.EngineSettling()
+	return in.Throttle < 0.01 && in.Brake < 0.01 && math.Abs(in.Steer) < 0.01 && !v.EngineSettling() && !v.TipperMoving()
+}
+
+// LoadTipper fills a dump truck's body with its rock load (separate soft
+// bodies: they ride on the floor, shift under braking and slide out when
+// the body is tipped). Any earlier load of this truck is removed.
+func (w *World) LoadTipper(id int32) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.loadTipper(id)
+}
+
+func (w *World) loadTipper(id int32) int {
+	v := w.find(id)
+	if v == nil || !v.HasTipper() {
+		return 0
+	}
+	keep := w.debris[:0]
+	for _, d := range w.debris {
+		if !(d.Cargo && d.Owner == id) {
+			keep = append(keep, d)
+		}
+	}
+	w.debris = keep
+	ts := v.Def.Tipper
+	kg := ts.Load / float64(ts.LoadRocks)
+	spots, half := v.TipperLoadSpots(ts.LoadRocks, kg)
+	for i, p := range spots {
+		w.nextObj++
+		w.debris = append(w.debris, &Debris{ID: w.nextObj, Owner: id, Name: "rock", Cargo: true,
+			Body: rockBody(p, half, kg, v.Frame.Q, i), separated: true})
+	}
+	w.sleepOf(v).wake()
+	return len(spots)
+}
+
+// rockBody is a lump of rock: a slightly irregular braced box.
+func rockBody(c Vec3, half, kg float64, q Quat, seed int) *softbody.Body {
+	b := softbody.NewBody(int(vehicle.NumParts))
+	b.DepthMax = 0.8 * half // a node pushed into the rock never "touches" its far side
+	m := kg / 8
+	jit := func(k int) float64 { // 0.85..1.15, fixed per rock and corner
+		return 0.85 + 0.3*math.Abs(math.Mod(math.Sin(float64(seed*13+k)*12.9898)*43758.5453, 1))
+	}
+	for k := 0; k < 8; k++ {
+		l := V(float64(k&1*2-1), float64(k>>1&1*2-1), float64(k>>2&1*2-1)).Scale(half * jit(k))
+		n := b.AddNode(c.Add(q.Rotate(l)), m, 0.05, int(vehicle.PartExtra))
+		b.Nodes[n].Friction = 0.6 // rock on steel
+	}
+	spec := softbody.BeamSpec{K: m * 2e5, C: m * 30}
+	for i := int32(0); i < 8; i++ {
+		for j := i + 1; j < 8; j++ {
+			b.AddBeam(i, j, spec, int(vehicle.PartExtra))
+		}
+	}
+	faces := [][4]int32{{0, 1, 3, 2}, {4, 6, 7, 5}, {0, 4, 5, 1}, {2, 3, 7, 6}, {0, 2, 6, 4}, {1, 5, 7, 3}}
+	ctr := c
+	for _, f := range faces {
+		for _, t := range [][3]int32{{f[0], f[1], f[2]}, {f[0], f[2], f[3]}} {
+			pa, pb, pc := b.Nodes[t[0]].Rest, b.Nodes[t[1]].Rest, b.Nodes[t[2]].Rest
+			if pb.Sub(pa).Cross(pc.Sub(pa)).Dot(pa.Sub(ctr)) < 0 {
+				t[1], t[2] = t[2], t[1]
+			}
+			b.AddTri(t[0], t[1], t[2], int(vehicle.PartExtra), vehicle.MatTrim)
+		}
+	}
+	return b
 }
 
 // wakeDriven wakes sleeping vehicles that are being driven or were set

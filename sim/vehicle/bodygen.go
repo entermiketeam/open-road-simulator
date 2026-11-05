@@ -37,7 +37,14 @@ type BodyShape struct {
 	HighBody   bool    // body sits above the wheels: no arch cut-outs, doors may span the arches
 	CargoFront float64 // if non-zero: the roofed body behind this x is a closed cargo box (no glass)
 	Trailer    bool    // no front cabin or engine bay: the front wall is a painted panel
+	// Styling of the generated skin.
+	BoxNose bool    // flat box-shaped hood and a square, upright front face
+	Round   float64 // 0..1: rounder body (bulging sides, tapered ends, crowned hood and deck)
 }
+
+// sideBulge is how far the mid-height side nodes stand out from the body
+// width (rounder bodies bulge more; doors sit outside it).
+func (sh BodyShape) sideBulge() float64 { return 0.015 + 0.05*sh.Round }
 
 // cabFloor is the height of the cabin floor.
 func cabFloor(sh BodyShape) float64 {
@@ -113,6 +120,12 @@ type BodyBuild struct {
 	nodeGroup map[int32]int
 	anchorRef map[[3]int32]int
 	Decor     []Decor
+	group     string           // component tag given to decor being added (see remove.go)
+	paint     [3]float32       // body colour: decor in this colour is marked as painted
+	HoodLatch []int32          // the hood's latch fasteners (front edge)
+	HoodNodes []int32          // the hood panel
+	DoorNodes map[Part][]int32 // door panels (jams)
+	Tip       *tipBuild        // dump truck tipping body
 }
 
 // partGroup is one bolted assembly: its nodes and its fastener beams.
@@ -250,6 +263,10 @@ func BuildBody(sh BodyShape, st Structure, sprungMass, engineMass, engineX, arch
 		s.hw = sh.HalfWidth
 		end := 0.0
 		switch {
+		case s.front && sh.BoxNose:
+			// Flat hood: straight from the windscreen to the square front face.
+			t := (x - sh.CabinFront) / (xf - sh.CabinFront)
+			s.topZ = Lerp(sh.HoodZ, sh.NoseZ, t)
 		case s.front:
 			t := (x - sh.CabinFront) / (xf - sh.CabinFront)
 			s.topZ = Lerp(sh.HoodZ, sh.NoseZ, t*t)
@@ -263,9 +280,11 @@ func BuildBody(sh BodyShape, st Structure, sprungMass, engineMass, engineX, arch
 		}
 		if i == 0 || i == len(xs)-1 {
 			s.floorZ += 0.08 // approach/departure angle
-			s.hw *= 0.95
+			if !(sh.BoxNose && i == len(xs)-1) {
+				s.hw *= 0.95
+			}
 		}
-		s.hw *= 1 - 0.04*end*end
+		s.hw *= 1 - (0.04+0.1*sh.Round)*end*end
 		s.topZ = math.Max(s.topZ, s.floorZ+0.2)
 		s.roof = sh.RoofZ
 		s.roofHW = sh.HalfWidth - sh.RoofInset
@@ -318,7 +337,11 @@ func BuildBody(sh BodyShape, st Structure, sprungMass, engineMass, engineX, arch
 				pf, pm, pt = bp, bp, bp
 			}
 			s.F[sd] = b.AddNode(V(s.x, y*s.hw, s.floorZ), 1.6*wscale, 0.06, int(pf))
-			s.M[sd] = b.AddNode(V(s.x, y*(s.hw+0.015), (s.floorZ+s.topZ)/2), 0.5*wscale, 0.05, int(pm))
+			bulge := sh.sideBulge()
+			if sh.BoxNose && s.front {
+				bulge = 0 // flat, slab-sided nose
+			}
+			s.M[sd] = b.AddNode(V(s.x, y*(s.hw+bulge), (s.floorZ+s.topZ)/2), 0.5*wscale, 0.05, int(pm))
 			s.T[sd] = b.AddNode(V(s.x, y*s.hw, s.topZ), 1.0*wscale, 0.05, int(pt))
 			if s.hasRoof {
 				s.R[sd] = b.AddNode(V(s.x, y*s.roofHW, s.roof), 0.6, 0.05, int(PartRoof))
@@ -330,7 +353,11 @@ func BuildBody(sh BodyShape, st Structure, sprungMass, engineMass, engineX, arch
 			if isB {
 				p = bp
 			}
-			s.TC = b.AddNode(V(s.x, 0, s.topZ+0.04), 0.5*wscale, 0.05, int(p))
+			crown := 0.04 + 0.04*sh.Round
+			if sh.BoxNose && s.front {
+				crown = 0.008 // flat hood with sharp edges
+			}
+			s.TC = b.AddNode(V(s.x, 0, s.topZ+crown), 0.5*wscale, 0.05, int(p))
 		}
 	}
 
@@ -536,8 +563,14 @@ func BuildBody(sh BodyShape, st Structure, sprungMass, engineMass, engineX, arch
 		tri(a, c, d)
 		tri(a, d, e)
 	}
+	// both skins a plate on both sides. Only the face towards ref (a bed
+	// floor: the upper face) collides; the other one is drawn but ghosted
+	// (contact is one-sided: a coincident face pointing the other way would
+	// drag anything resting on the plate into it).
 	both := func(a, c, d, e int32, p Part, mat uint8, ref Vec3) {
 		quad(a, c, d, e, p, mat, ref)
+		b.Tris[len(b.Tris)-1].Ghost = true
+		b.Tris[len(b.Tris)-2].Ghost = true
 		far := V(ref.X, ref.Y, ref.Z).Scale(1)
 		far.Z = 2*b.Nodes[a].Rest.Z - ref.Z + 0.001
 		quad(a, c, d, e, p, mat, far)
@@ -638,6 +671,9 @@ func BuildBody(sh BodyShape, st Structure, sprungMass, engineMass, engineX, arch
 		}
 		if ei == last {
 			dir, upperMat, p = 1, MatEngineBay, PartFrontBumper
+			if sh.Trailer || sh.BoxNose { // a square painted fascia carries the grille and lamps
+				upperMat = MatPaint
+			}
 			if sh.Trailer {
 				upperMat = MatPaint
 			}
@@ -677,6 +713,7 @@ func BuildBody(sh BodyShape, st Structure, sprungMass, engineMass, engineX, arch
 	}
 
 	bb.sts = sts
+	bb.zoneChassis()
 	return bb
 }
 

@@ -309,7 +309,7 @@ const walking = () => !!walkerOf();
 const DEFAULT_KEYS = {
   interact: "KeyO", dummy: "KeyM", camera: "KeyC", recover: "KeyR", respawn: "Backspace",
   shiftUp: "KeyE", shiftDown: "KeyQ", park: "KeyG", pause: "KeyP", fps: "KeyF", help: "F1",
-  automatic: "KeyT", diffLock: "KeyL", rotateLeft: "KeyQ", rotateRight: "KeyE",
+  automatic: "KeyT", diffLock: "Semicolon", lights: "KeyL", rotateLeft: "KeyQ", rotateRight: "KeyE",
   strengthDown: "BracketLeft", strengthUp: "BracketRight", wholeVehicle: "ShiftLeft",
   enterExit: "Enter", repair: "KeyB", seatDummy: "KeyV",
   signalLeft: "KeyZ", signalRight: "KeyX", horn: "KeyH", garage: "KeyJ", ignition: "KeyI",
@@ -327,6 +327,7 @@ const KEY_LABELS = {
   garage: "Vehicle selection", ignition: "Ignition on / off",
   hitch: "Hitch / unhitch trailer (trucks)", emergency: "Emergency lights (fire engine)",
   lightSelect: "Select lighting channel (then 0-9 sets intensity)",
+  lights: "Headlights on / off (Shift: high beams)",
   refuel: "Refuel (hold, stopped at a pump)",
 };
 const key = a => state.settings.keys[a] || DEFAULT_KEYS[a];
@@ -473,6 +474,10 @@ async function topology(def) {
   state.topo[def] = "loading";
   const t = await getJSON("/api/topology?def=" + encodeURIComponent(def));
   t.restFrame = t.anchors.map(a => anchorFrame(t.rest, a));
+  // Components removed in this configuration: their nodes and hidden
+  // (window) triangles, for previews of the rest pose.
+  t.removedSet = new Set(t.removed || []);
+  if ((t.hidden || []).length) { const v = Array(t.tris.length / 3).fill("1"); for (const i of t.hidden) v[i] = "0"; t.restVis = v.join(""); }
   t.items = t.decor.map(d => {
     const b = new Builder(), e = d.m === "emit" ? 1 : 0;
     switch (d.s) {
@@ -523,19 +528,28 @@ function animation(d, tele, steer, veh) {
     case "signal_r": return { dim: !(tele && signalLit("right")) };
     case "beacon_a": case "beacon_b": return { dim: !(tele && state.beacons && beaconLit(d.t)) };
     case "jockey": return veh && veh.towing ? { move: 0.32 } : null; // wound up while on the hitch
-    case "lamp_head": return tele ? { scale: headK() } : null;
-    case "popup": return tele ? { rot: -1.45 * state.lights.popup } : null;
-    case "popup_lens": return tele ? { rot: -1.45 * state.lights.popup, scale: state.lights.popup > 0.95 ? headK() : 0 } : null;
-    case "lamp_rear": return tele ? { scale: Math.max(lightK("rear"), tele.brake > 0.05 ? 1.5 : 0) } : null; // brake lights
+    // Lamps follow each vehicle's own light switch (see headKOf).
+    case "lamp_head": return { scale: headKOf(veh) };
+    case "popup": return { rot: -1.45 * popupOf(veh) };
+    case "popup_lens": return { rot: -1.45 * popupOf(veh), scale: popupOf(veh) > 0.95 ? headKOf(veh) : 0 };
+    case "lamp_rear": return tele ? { scale: Math.max(lightK("rear"), tele.brake > 0.05 ? 1.5 : 0) } : { scale: lightsOf(veh).head ? 1 : 0.12 }; // brake lights
     case "lamp_dome": return tele ? { scale: lightK("dome") * 1.8, emit: lightK("dome") > 0 } : null;
     case "lamp_extra": return tele ? { scale: lightK("extra") } : null;
+    // Dump truck control buttons: pushed in while pressed, lit while their
+    // movement runs, brighter under the cursor of a player who can reach them.
+    case "btn_raise": case "btn_lower": {
+      const i = d.t === "btn_raise" ? 0 : 1, tp = veh && veh.tip;
+      if (!tp) return { scale: 0.6 };
+      const run = tp.cmd === (i === 0 ? 1 : -1), hot = state.btnHover && state.btnHover.id === veh.id && state.btnHover.i === i;
+      return { move: tp.pressed[i] > 0 || run ? 0.012 : 0, scale: run ? 1.5 : hot ? 1.1 : 0.55 };
+    }
   }
   return null;
 }
 
 // Build a vehicle (or debris) mesh: skin + decor for the nodes present.
 // Opaque geometry goes to `out`, glass to `glass`.
-function buildVehicle(topo, nodes, present, vis, out, glass, tele, steer, hl, veh) {
+function buildVehicle(topo, nodes, present, vis, out, glass, tele, steer, hl, veh, liv, decal) {
   // hl: null | {all:true} | {part:index} — highlighted for interaction mode.
   const hlNode = i => hl && (hl.all || (hl.part >= 0 && topo.nodePart[i] === hl.part && topo.bolt[i] === "1"));
   const tris = topo.tris;
@@ -553,10 +567,11 @@ function buildVehicle(topo, nodes, present, vis, out, glass, tele, steer, hl, ve
       glass.push(...A, ...n, 0.15, 0.2, 0.25, 0, ...B, ...n, 0.15, 0.2, 0.25, 0, ...C, ...n, 0.15, 0.2, 0.25, 0);
       continue;
     }
-    let col = matColor(topo, m);
+    let col = m === 0 && liv ? liveryColor(liv, topo, topo.triPart[t]) : matColor(topo, m);
     if (hl && (hlNode(ia) || hlNode(ib) || hlNode(ic))) col = tint(col, hl.all ? 0.35 : 0.65);
     out.push(...A, ...n, ...col, 0, ...B, ...n, ...col, 0, ...C, ...n, ...col, 0);
   }
+  if (decal) decalTris(topo, nodes, present, vis, decal); // drawn layers of the livery
   const frames = [];
   if (veh && veh.far) return; // distant vehicles: skin only (no cabin, engine or trim detail)
   for (const it of topo.items) {
@@ -572,6 +587,7 @@ function buildVehicle(topo, nodes, present, vis, out, glass, tele, steer, hl, ve
     const piv = it.d.p;
     const dst = it.glass ? glass : out;
     const lit = hl && hlNode(a[0]);
+    const pc = it.d.pt && liv ? liveryColor(liv, topo, topo.nodePart[a[0]]) : null; // painted to match the body
     for (let k = 0; k < v.length; k += STRIDE) {
       let p = [v[k] + c[0], v[k + 1] + c[1], v[k + 2] + c[2]];
       let nn = [v[k + 3], v[k + 4], v[k + 5]];
@@ -583,11 +599,98 @@ function buildVehicle(topo, nodes, present, vis, out, glass, tele, steer, hl, ve
         dst.push(wp[0], wp[1], wp[2], wn[0], wn[1], wn[2], v[k + 6] * ks, v[k + 7] * ks, v[k + 8] * ks, em);
       } else if (anim && anim.dim) dst.push(wp[0], wp[1], wp[2], wn[0], wn[1], wn[2], v[k + 6] * 0.08, v[k + 7] * 0.08, v[k + 8] * 0.08, 0);
       else if (lit) { const tc = tint([v[k + 6], v[k + 7], v[k + 8]], 0.6); dst.push(wp[0], wp[1], wp[2], wn[0], wn[1], wn[2], tc[0], tc[1], tc[2], v[k + 9]); }
+      else if (pc) dst.push(wp[0], wp[1], wp[2], wn[0], wn[1], wn[2], pc[0], pc[1], pc[2], 0);
       else dst.push(wp[0], wp[1], wp[2], wn[0], wn[1], wn[2], v[k + 6], v[k + 7], v[k + 8], v[k + 9]);
     }
   }
 }
 
+// ---------------------------------------------------- tipper buttons --
+// Dump trucks have two real buttons on the outside of the chassis (decor
+// tagged btn_raise / btn_lower). On foot, the cursor ray is tested against
+// them; a click within reach sends the press to the server, which checks
+// again that you are outside and next to the panel.
+function buttonsUnderCursor() {
+  const f = state.frame, ray = mouseRay();
+  if (!f || !ray) return null;
+  let best = null;
+  for (const v of f.vehicles || []) {
+    if (!v.tip) continue;
+    const topo = state.topo[v.def];
+    if (!topo || topo === "loading") continue;
+    const off = new Set(v.off || []);
+    for (const it of topo.items) {
+      if (it.d.t !== "btn_raise" && it.d.t !== "btn_lower") continue;
+      const a = topo.anchors[it.d.a];
+      if (a.some(n => off.has(n))) continue;
+      const p = xform(topo.restFrame[it.d.a], anchorFrame(v.nodes, a), it.d.c);
+      const oc = V.sub(p, ray.o), t = V.dot(oc, ray.d);
+      if (t < 0) continue;
+      const miss = V.len(V.sub(oc, V.scale(ray.d, t)));
+      if (miss < 0.08 && (!best || t < best.t)) best = { id: v.id, i: it.d.t === "btn_raise" ? 0 : 1, p, t, reach: topo.buttonReach || 2.2 };
+    }
+  }
+  return best;
+}
+function updateButtonHover() {
+  const b = walking() ? buttonsUnderCursor() : null;
+  state.btnHover = b && b.t <= b.reach ? b : null;
+  if (!state.interact.on) canvas.style.cursor = state.btnHover ? "pointer" : "grab";
+}
+function pressButton() {
+  const b = buttonsUnderCursor();
+  if (!b) return;
+  if (b.t > b.reach) { toast({ kind: "hint", title: "", text: "Walk up to the control panel to press its buttons" }); return; }
+  cmd("tipper", b.i === 0 ? "raise" : "lower", b.id);
+}
+// On foot near a dump truck: say what the buttons do.
+function tipperHint() {
+  let el = document.getElementById("btnhint");
+  const f = state.frame, wk = walkerOf();
+  let text = "";
+  if (f && wk) {
+    for (const v of f.vehicles || []) {
+      if (!v.tip) continue;
+      const d = Math.hypot(v.nodes[0] - wk.pos[0], v.nodes[1] - wk.pos[1]);
+      if (d < 9) text = "Dump truck controls on the left side of the chassis: click the <b style=\"color:#4f4\">green</b> button to raise the body, the <b style=\"color:#f55\">red</b> one to lower it" + (v.tip.cmd ? ` · ${v.tip.cmd > 0 ? "raising" : "lowering"} ${Math.round(v.tip.angle * 57.3)}°` : ` · body at ${Math.max(0, Math.round(v.tip.angle * 57.3))}°`);
+    }
+  }
+  if (!el && !text) return;
+  if (!el) { el = document.createElement("div"); el.id = "btnhint"; el.className = "panel"; document.body.appendChild(el); }
+  el.style.display = text ? "block" : "none";
+  if (el.innerHTML !== text) el.innerHTML = text;
+}
+// Hydraulic rams (dump truck tipper): a barrel on the base node and a rod
+// sliding out of it to the top node, drawn between the current positions.
+function drawStruts(topo, nodes, present) {
+  for (const [a, b] of topo.struts || []) {
+    if (!present(a) || !present(b)) continue;
+    const A = [nodes[a * 3], nodes[a * 3 + 1], nodes[a * 3 + 2]], B = [nodes[b * 3], nodes[b * 3 + 1], nodes[b * 3 + 2]];
+    const ax = V.sub(B, A), len = V.len(ax);
+    if (len < 0.05) continue;
+    const Y = V.scale(ax, 1 / len), X = V.norm(Math.abs(Y[2]) < 0.9 ? V.cross(Y, [0, 0, 1]) : V.cross(Y, [1, 0, 0])), Z = V.cross(X, Y);
+    const cyl = col => cached("strut" + col, bb => addCylY(bb, [0, 0, 0], 1, 0.5, [1, 0, 0, 0], col, 0, 14));
+    const barrel = Math.min(len, 1.15);
+    drawMesh(cyl([0.12, 0.12, 0.13]), basis(V.add(A, V.scale(Y, barrel / 2)), V.scale(X, 0.1), V.scale(Y, barrel), V.scale(Z, 0.1)));
+    drawMesh(cyl([0.75, 0.76, 0.78]), basis(V.add(A, V.scale(Y, len / 2)), V.scale(X, 0.06), V.scale(Y, len), V.scale(Z, 0.06)));
+  }
+}
+// A rock of a dump truck's load: its 8 corner nodes, faceted.
+function rockMesh(n, id) {
+  const P = i => [n[i * 3], n[i * 3 + 1], n[i * 3 + 2]], c = [0, 0, 0];
+  for (let i = 0; i < 8; i++) for (let k = 0; k < 3; k++) c[k] += n[i * 3 + k] / 8;
+  const shade = 0.85 + 0.15 * ((id * 7) % 5) / 4, col = [0.33 * shade, 0.3 * shade, 0.27 * shade];
+  const out = [];
+  for (const f of [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]]) {
+    for (const t of [[f[0], f[1], f[2]], [f[0], f[2], f[3]]]) {
+      let [a, b, cc] = t.map(P);
+      let nn = V.norm(V.cross(V.sub(b, a), V.sub(cc, a)));
+      if (V.dot(nn, V.sub(a, c)) < 0) { [b, cc] = [cc, b]; nn = V.scale(nn, -1); }
+      out.push(...a, ...nn, ...col, 0, ...b, ...nn, ...col, 0, ...cc, ...nn, ...col, 0);
+    }
+  }
+  return out;
+}
 function dynMesh(key, arr) {
   const data = new Float32Array(arr);
   let m = state.dyn[key];
@@ -610,7 +713,7 @@ function drawVehicles() {
   const f = state.frame;
   if (!f) return;
   for (const k in state.dyn) state.dyn[k].used = false;
-  const glassAll = [];
+  const glassAll = [], decals = [];
   const H = highlightOf();
   for (const v of f.vehicles || []) {
     const topo = state.topo[v.def];
@@ -624,7 +727,7 @@ function drawVehicles() {
     if (H && H.kind === "vehicle" && H.id === v.id && !(H.wheel >= 0)) hl = H.part >= 0 ? { part: H.part } : { all: true };
     const paint = paintOf(v), factory = topo.color, ghost = ghostOf(v);
     // A sleeping vehicle hasn't moved: reuse its mesh unless its look changed.
-    const look = JSON.stringify([hl, paint && paint.color, ghost && Math.round(ghost.condition * 50), v.vis.length, (v.off || []).length, v.towing || 0, !!v.far]);
+    const look = JSON.stringify([hl, !!v.head, !!v.high, paint && paint.color, ghost && Math.round(ghost.condition * 50), v.vis.length, (v.off || []).length, v.towing || 0, !!v.far]);
     const prev = state.dyn["v" + v.id];
     if (v.asleep && prev && prev.look === look && v.id !== f.player) {
       prev.used = true;
@@ -634,13 +737,16 @@ function drawVehicles() {
       const glass = [];
       if (paint) topo.color = paint.color;
       if (ghost) topo.color = mixc([0.24, 0.17, 0.12], factory, 0.15 + 0.35 * ghost.condition); // rust and faded paint
-      buildVehicle(topo, v.nodes, i => !off.has(i), v.vis, out, glass, v.id === f.player ? f.telemetry : null, v.steer || 0, hl, v);
+      const liv = !paint && !ghost && liveryOf(v), tex = liv && !v.far && liveryTexture(liv, topo), dd = tex ? [] : null;
+      buildVehicle(topo, v.nodes, i => !off.has(i), v.vis, out, glass, v.id === f.player ? f.telemetry : null, v.steer || 0, hl, v, liv || null, dd);
+      if (dd) decals.push({ tex, data: dd });
       topo.color = factory;
       const m = dynMesh("v" + v.id, out);
       m.look = look; m.glass = glass;
       glassAll.push(...glass);
       drawMesh(m);
     }
+    drawStruts(topo, v.nodes, i => !off.has(i));
     v.wheels.forEach((w, wi) => {
       if (w.off) return;
       const X = V.scale(qrot(w.q, [1, 0, 0]), w.r), Y = V.scale(qrot(w.q, [0, 1, 0]), w.w), Z = V.scale(qrot(w.q, [0, 0, 1]), w.r);
@@ -655,6 +761,7 @@ function drawVehicles() {
   }
   // Debris: parts reuse their vehicle's topology with only their own nodes.
   for (const d of f.debris || []) {
+    if (d.cargo) { drawMesh(dynMesh("d" + d.id, rockMesh(d.nodes, d.id))); continue; }
     if (d.wheel) {
       const n = d.nodes, h0 = [n[0], n[1], n[2]], h1 = [n[3], n[4], n[5]], t0 = [n[6], n[7], n[8]];
       const c = V.scale(V.add(h0, h1), 0.5), Y = V.norm(V.sub(h0, h1));
@@ -669,7 +776,10 @@ function drawVehicles() {
     const nodes = new Float32Array(topo.nodes * 3), have = new Set();
     d.orig.forEach((o, i) => { nodes[o * 3] = d.nodes[i * 3]; nodes[o * 3 + 1] = d.nodes[i * 3 + 1]; nodes[o * 3 + 2] = d.nodes[i * 3 + 2]; have.add(o); });
     const out = [];
-    buildVehicle(topo, nodes, i => have.has(i), null, out, glassAll, null, 0, H && H.kind === "debris" && H.id === d.id ? { all: true } : null);
+    // A torn-off panel keeps the livery of the car it came from.
+    const owner = (f.vehicles || []).find(v => v.id === d.owner), liv = owner ? liveryOf(owner) : null, tex = liv && liveryTexture(liv, topo), dd = tex ? [] : null;
+    buildVehicle(topo, nodes, i => have.has(i), null, out, glassAll, null, 0, H && H.kind === "debris" && H.id === d.id ? { all: true } : null, null, liv, dd);
+    if (dd) decals.push({ tex, data: dd });
     drawMesh(dynMesh("d" + d.id, out));
   }
   // Crash test dummies: yellow limbs between the ragdoll joints.
@@ -697,6 +807,9 @@ function drawVehicles() {
       addCylY(bb, [0.97, 0, 0], 0.35, 0.03, qaxis([0, 0, 1], Math.PI / 2), [0.05, 0.05, 0.05], 0, 12);
     }), trs(J(0), [1, 0, 0, 0], pov ? [0, 0, 0] : [0.12 * sc, 0.12 * sc, 0.13 * sc]));
   }
+  drawDecals(decals);
+  tipperHint();
+  if (walking() && !drag) updateButtonHover();
   for (const k in state.dyn) if (!state.dyn[k].used && k !== "glass") { gl.deleteBuffer(state.dyn[k].vbo); delete state.dyn[k]; }
   state.glassData = glassAll;
 }
@@ -1437,7 +1550,7 @@ function hud() {
   document.getElementById("vname").textContent = topo && topo.name ? topo.name : "";
   document.getElementById("vline1").textContent = `${clock(f.hour || 0)} ${f.night ? "☾" : "☀"}   Camera: ${CAMERAS[state.camMode]}   Map: ${f.map.replace("_", " ")}` +
     (f.paused ? "   [PAUSED]" : "") + (f.timeScale < 0.99 ? `   slow-mo ${f.timeScale.toFixed(2)}x` : "");
-  document.getElementById("vline2").textContent = `ABS ${o.abs ? "on" : "off"}${t.abs ? " (active)" : ""}  TCS ${o.tcs ? "on" : "off"}${t.tcs ? " (active)" : ""}  ` +
+  document.getElementById("vline2").textContent = `ABS ${o.abs ? "on" : "off"}${t.abs ? " (active)" : ""}  TCS ${o.tcs ? "on" : "off"}${t.tcs ? " (active)" : ""}  ESC ${o.esc ? "on" : "off"}${t.esc ? " (active)" : ""}  ` +
     `${o.automatic ? "Automatic" : "Manual"}  Diff ${o.diff_lock ? "locked" : "open"}  Surface: ${t.surfaces[0] || "airborne"}` +
     `   Dummies ${(f.dummies || []).length}  Loose parts ${(f.debris || []).length}` +
     fuelHint(f, t) + (f.tow ? (f.tow.coupled ? `   Trailer hitched (${key("hitch").replace(/^Key/, "")} to unhitch)` : f.tow.inReach ? `   Trailer in reach: press ${key("hitch").replace(/^Key/, "")} to hitch` : "") : "");
@@ -1447,9 +1560,10 @@ function hud() {
     let el = document.getElementById("lightsHud");
     if (!el) { el = document.createElement("div"); el.id = "lightsHud"; el.className = "panel"; document.body.appendChild(el); }
     const html = LIGHTS.map(c => {
-      const ok = lightSupported(topo, c.key);
-      return `<span class="${L.sel === c.key ? "lsel" : ""} ${ok ? "" : "lna"}">${c.name} ${ok ? L.level[c.key] : "–"}</span>`;
-    }).join(" · ") + `<span class="lkey"> &nbsp;${key("lightSelect").replace(/^Key/, "")}: channel, 0–9: intensity</span>`;
+      const ok = lightSupported(topo, c.key), sw = lightsOf(pv);
+      const st = !ok ? "–" : c.key === "head" ? (sw.head ? `ON ${L.level.head}` : "OFF") : c.key === "high" ? (sw.high ? `ON ${L.level.high}` : "OFF") : L.level[c.key];
+      return `<span class="${L.sel === c.key ? "lsel" : ""} ${ok ? "" : "lna"}">${c.name} ${st}</span>`;
+    }).join(" · ") + `<span class="lkey"> &nbsp;${key("lights").replace(/^Key/, "")}: lights on/off · ${key("lightSelect").replace(/^Key/, "")}: channel, 0–9: intensity</span>`;
     if (el.innerHTML !== html) el.innerHTML = html;
   }
   const g = gctx;
@@ -1495,17 +1609,30 @@ function hud() {
   cell(0, 50, 8, 34, "door_fl"); cell(72, 50, 8, 34, "door_fr"); cell(0, 86, 8, 30, "door_rl"); cell(72, 86, 8, 30, "door_rr");
   cell(10, 50, 60, 66, "roof"); cell(0, 118, 8, 30, "quarter_rl"); cell(72, 118, 8, 30, "quarter_rr");
   cell(10, 118, 60, 30, "trunk"); cell(10, 150, 60, 12, "rear_bumper");
+  // Chassis rails under the body: front zone, cabin floor (frame), rear zone.
+  cell(-6, 0, 3, 48, "chassis_front"); cell(83, 0, 3, 48, "chassis_front");
+  cell(-6, 50, 3, 66, "frame"); cell(83, 50, 3, 66, "frame");
+  cell(-6, 118, 3, 44, "chassis_rear"); cell(83, 118, 3, 44, "chassis_rear");
+  const S = t.structure || {};
+  for (const j of S.JammedDoors || []) { // jammed doors: a white outline
+    const r = { door_fl: [0, 50, 8, 34], door_fr: [72, 50, 8, 34], door_rl: [0, 86, 8, 30], door_rr: [72, 86, 8, 30] }[j];
+    if (r) { d.strokeStyle = "#fff"; d.lineWidth = 1.5; d.strokeRect(cx + r[0] - 1, cy + r[1] - 1, r[2] + 2, r[3] + 2); }
+  }
   const wp = [[-14, 20], [84, 20], [-14, 116], [84, 116]];
   (t.wheels || []).forEach((w, i) => {
     let x = Math.min((Math.abs(w.toe) + Math.abs(w.camber)) * 6, 1);
     if (w.flat) x = Math.max(x, 0.6);
     if (w.broken) x = 1;
     d.fillStyle = w.off ? "#333" : damageColor(x); d.fillRect(cx + wp[i][0], cy + wp[i][1], 10, 28);
+    if ((S.Rub || [])[i] && !w.off) { d.strokeStyle = "#f80"; d.lineWidth = 2; d.strokeRect(cx + wp[i][0] - 1, cy + wp[i][1] - 1, 12, 30); } // fender rubbing the tyre
   });
   d.font = "12px sans-serif"; d.fillStyle = t.engineTemp > 115 ? "#f44" : "#eee";
   d.fillText(`Engine ${Math.round(t.engineHealth * 100)}%   ${Math.round(t.engineTemp)} °C   coolant ${Math.round(t.coolant * 100)}%`, 12, 222);
   d.fillStyle = "#eee";
-  d.fillText(lost.size ? `Lost: ${[...lost].slice(0, 4).join(", ")}${lost.size > 4 ? "…" : ""}` : `Radiator ${Math.round(P("radiator") * 100)}%   Frame ${Math.round(P("frame") * 100)}%`, 12, 242);
+  d.fillText(`Chassis F ${Math.round(P("chassis_front") * 100)}% cabin ${Math.round(P("frame") * 100)}% R ${Math.round(P("chassis_rear") * 100)}%` +
+    `  bend ${Math.round((S.Bend || 0) * 100)} cm${S.Intrusion > 0.02 ? `  intrusion ${Math.round(S.Intrusion * 100)} cm` : ""}`, 12, 207);
+  d.fillText(lost.size ? `Lost: ${[...lost].slice(0, 4).join(", ")}${lost.size > 4 ? "…" : ""}` :
+    `Radiator ${Math.round(P("radiator") * 100)}%${S.Rack > 0.05 ? `  steering ${Math.round(S.Rack * 100)}% bent` : ""}${(S.JammedDoors || []).length ? "  doors jammed" : ""}`, 12, 242);
   d.fillText(`G lat ${t.latG.toFixed(2)}  long ${t.longG.toFixed(2)}   ${(t.odometer / 1000).toFixed(1)} km`, 12, 262);
 }
 
@@ -1546,7 +1673,7 @@ function buildMenu() {
   html += `<h2>Camera</h2>`;
   CAMERAS.forEach((c, i) => { html += `<button data-cam="${i}">${c}</button>`; });
   html += `<h2>Driving settings</h2>`;
-  const opts = [["abs", "ABS"], ["tcs", "Traction control"], ["steer_assist", "Speed-sensitive steering"],
+  const opts = [["abs", "ABS"], ["tcs", "Traction control"], ["esc", "Stability control (ESC)"], ["steer_assist", "Speed-sensitive steering"],
     ["automatic", "Automatic gearbox"], ["arcade_reverse", "Brake to reverse (automatic)"], ["diff_lock", "Lock differentials"],
     ["auto_clutch", "Auto clutch (manual gearbox)"]];
   for (const [k, label] of opts) html += `<label><input type="checkbox" data-opt="${k}"> ${label}</label>`;
@@ -1684,6 +1811,7 @@ addEventListener("keydown", e => {
   if (state.showroom.open) {
     const S = state.showroom;
     if (e.code === "Escape") closeShowroom();
+    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) return; // typing a name or text
     if (e.code === "ArrowLeft") { S.yaw += 0.3; S.idle = 0; }
     if (e.code === "ArrowRight") { S.yaw -= 0.3; S.idle = 0; }
     return;
@@ -1700,6 +1828,7 @@ addEventListener("keydown", e => {
   if (is("ignition")) cmd("ignition");
   if (is("hitch")) cmd("hitch");
   if (is("lightSelect") && !walking()) selectLightChannel();
+  if (is("lights") && !walking()) toggleLights(e.shiftKey);
   // Number keys (top row and keypad) set the selected lighting channel's
   // intensity, unless a digit was rebound to another action in the menu.
   const digit = /^(?:Digit|Numpad)(\d)$/.exec(e.code);
@@ -1765,7 +1894,27 @@ const LIGHTS = [
   { key: "extra", name: "Extra lights", tags: ["lamp_extra"] },
 ];
 const lightK = ch => state.lights.level[ch] / 6;           // 0 .. 1.5
-const headK = () => Math.max(lightK("head"), lightK("high") * 1.25);
+// The light switch of a vehicle (server state, per vehicle). Previews (no
+// vehicle) use state.lights.preview. The player's intensities (0-9) scale
+// their own lamps; other vehicles burn at the standard level.
+function lightsOf(veh) {
+  if (!veh) return state.lights.preview || { head: true, high: false };
+  return { head: !!veh.head, high: !!veh.high };
+}
+function headKOf(veh) {
+  const s = lightsOf(veh), mine = !veh || (state.frame && veh.id === state.frame.player);
+  const kh = mine ? Math.max(lightK("head"), 1 / 6) : 1, kb = mine ? Math.max(lightK("high"), 1 / 6) : 1;
+  return Math.max(s.head ? kh : 0, s.high ? kb * 1.25 : 0);
+}
+const headK = () => headKOf(playerVehicle());
+// Pop-up pods: the player's are animated, others snap to their switch.
+const popupOf = veh => !veh || (state.frame && veh.id === state.frame.player) ? state.lights.popup : (veh.head || veh.high ? 1 : 0);
+// Headlamps still on the car (torn-off or removed lamps light nothing).
+function lampsPresent(topo, veh) {
+  if (!topo || !topo.items) return false;
+  const off = new Set((veh && veh.off) || []);
+  return topo.items.some(it => (it.d.t === "lamp_head" || it.d.t === "popup_lens") && !topo.anchors[it.d.a].some(n => off.has(n) || topo.removedSet.has(n)));
+}
 function lightSupported(topo, ch) {
   const c = LIGHTS.find(l => l.key === ch);
   return !!(topo && topo.items && c && topo.items.some(it => c.tags.includes(it.d.t)));
@@ -1773,10 +1922,10 @@ function lightSupported(topo, ch) {
 function playerTopo() { const pv = playerVehicle(), t = pv && state.topo[pv.def]; return t && t !== "loading" ? t : null; }
 // beamLevel: road-lighting strength and high-beam share for the player.
 function beamLevel(topo) {
-  const L = state.lights.level, popups = topo && topo.items && topo.items.some(it => it.d.t === "popup_lens");
-  if (!lightSupported(topo, "head") || (popups && state.lights.popup < 0.95)) return { k: 0, high: 0 };
-  const k = Math.max(L.head / 6, L.high / 6 * 1.4);
-  return { k, high: L.high > 0 ? Math.min(1, L.high / 6) : 0 };
+  const pv = playerVehicle(), sw = lightsOf(pv), popups = topo && topo.items && topo.items.some(it => it.d.t === "popup_lens");
+  if (!pv || !lampsPresent(topo, pv) || (popups && state.lights.popup < 0.95)) return { k: 0, high: 0 };
+  const k = headKOf(pv) * (sw.high ? 1.12 : 1);
+  return { k, high: sw.high ? 1 : 0 };
 }
 function saveLights() { localStorage.setItem("orsim.lights", JSON.stringify({ level: state.lights.level })); }
 function selectLightChannel() {
@@ -1791,10 +1940,26 @@ function setLightLevel(n, ch = state.lights.sel) {
   if (!lightSupported(topo, ch)) { toast({ kind: "hint", title: "", text: `${c.name}: not installed on this vehicle` }); return; }
   state.lights.level[ch] = n;
   saveLights();
+  // On the headlight channels the number keys are also the switch: 0 off.
+  const sw = lightsOf(playerVehicle());
+  if (ch === "head" && (n > 0) !== sw.head) cmd("lights", n > 0 ? "on" : "off");
+  if (ch === "high" && (n > 0) !== sw.high) cmd("lights", "high");
+}
+// L: headlights on / off; Shift+L: high beams.
+function toggleLights(high) {
+  const pv = playerVehicle(), topo = playerTopo();
+  if (!pv || !lightSupported(topo, "head")) { toast({ kind: "hint", title: "", text: "This vehicle has no headlights" }); return; }
+  const L = state.lights.level, sw = lightsOf(pv);
+  if (high) { if (!sw.high && L.high === 0) L.high = 6; }
+  else if (!sw.head && L.head === 0) L.head = 6; // switched on: at least the standard level
+  saveLights();
+  cmd("lights", high ? "high" : "head");
+  const on = high ? !sw.high : !sw.head;
+  toast({ kind: "hint", title: "", text: `${high ? "High beams" : "Headlights"} ${on ? "on" : "off"}` });
 }
 // Pop-up pods rise (~0.6 s) while the headlights or high beams are on.
 function updatePopups(dt) {
-  const L = state.lights, up = L.level.head > 0 || L.level.high > 0;
+  const L = state.lights, sw = lightsOf(playerVehicle()), up = sw.head || sw.high;
   L.popup = Math.min(1, Math.max(0, L.popup + (up ? 1 : -1) * dt / 0.6));
 }
 // Glows around the player's lit lamps (stronger at night).
@@ -1806,7 +1971,7 @@ function drawLampGlows() {
   for (const it of topo.items) {
     const tag = it.d.t;
     let k = 0;
-    if (tag === "lamp_head" || (tag === "popup_lens" && state.lights.popup > 0.95)) k = headK() * (night ? 1 : 0.35);
+    if (tag === "lamp_head" || (tag === "popup_lens" && state.lights.popup > 0.95)) k = headKOf(pv) * (night ? 1 : 0.35);
     else if (tag === "lamp_extra") k = lightK("extra") * (night ? 1 : 0.4);
     else if (tag === "lamp_dome") k = lightK("dome") * (night ? 0.8 : 0.25);
     else if (tag === "lamp_rear" && t.brake > 0.05) k = night ? 0.6 : 0.3;
@@ -1832,7 +1997,8 @@ function drawLampGlows() {
 // builder for custom configurations (incompatible parts are disabled; the
 // server validates every build).
 let KX = null;
-const isKX = id => /^kx_(classic|modern)/.test(id);
+const isKX = id => /^(kx_(classic|modern)|aoba)/.test(id);
+const configCount = id => id.startsWith("aoba") ? 14 : 9;
 // Customizers, fetched per vehicle (every drivable vehicle has one).
 const CUSTOM = {};
 async function customData(id) {
@@ -1855,7 +2021,7 @@ const SLOT_TAB = {
   seats: "Interior", dashboard: "Interior", interior: "Interior",
   cargo: "Equipment", roof: "Equipment", lights: "Equipment",
 };
-const TABS = ["Mechanical", "Body", "Interior", "Equipment"];
+const TABS = ["Mechanical", "Body", "Interior", "Equipment", "Disassembly", "Paint"];
 
 async function openShowroom(id) {
   const g = await customData(id);
@@ -1863,7 +2029,8 @@ async function openShowroom(id) {
   openGarage(false);
   const pv = playerVehicle(), cur = pv && pv.def.split("@")[0] === g.id ? pv.def : null;
   state.showroom = { open: true, g, preset: "stock", cfg: Object.assign({}, g.stock), id: g.id, specs: g.presets[0].specs, err: "",
-    yaw: 0.75, pitch: 0.22, dist: 7.2, lights: false, pop: 0, drag: null, idle: 0, tab: "Mechanical", saved: -1 };
+    yaw: 0.75, pitch: 0.22, dist: 7.2, lights: false, pop: 0, drag: null, idle: 0, tab: "Mechanical", saved: -1,
+    liv: clone(activeLivery(g.id)) || newLivery() };
   const P = g.presets.find(p => p.id === cur);
   if (P) showroomPreset(P.key, false);
   else if (cur) { // you are driving a custom build of this vehicle: start from it
@@ -1902,9 +2069,59 @@ async function showroomLoad(i) {
   if (!c) return;
   S.cfg = Object.assign({}, S.g.stock);
   for (const sl of S.g.slots) if (c.cfg[sl.key] && sl.options.some(o => o.key === c.cfg[sl.key])) S.cfg[sl.key] = c.cfg[sl.key];
+  S.cfg.rm = c.cfg.rm || ""; // removed components
+  S.liv = clone(c.paint) || newLivery(); // its paint (older saves: factory paint)
+  if (S.paint) { S.paint.sel = -1; S.paint.undo = []; }
   S.preset = "custom"; S.saved = i;
   await showroomSet(null, null);
 }
+// ------------------------------------------------------- disassembly --
+// The removed components are part of the configuration (cfg.rm, "a.b.c"),
+// so they are saved, loaded and driven like every other part choice.
+function rmList() { const r = state.showroom.cfg.rm || ""; return r ? r.split(".") : []; }
+function partsInCat(cat) { return (state.showroom.parts || []).filter(p => p.category === cat).map(p => p.key); }
+async function setRemoved(keys, remove) {
+  const S = state.showroom, set = new Set(rmList());
+  for (const k of keys) remove ? set.add(k) : set.delete(k);
+  S.cfg.rm = [...set].sort().join(".");
+  S.preset = "custom";
+  await showroomSet(null, null);
+}
+// The components of the current build (fetched once per build without
+// removals: what is installed depends on the chosen parts).
+async function loadParts() {
+  const S = state.showroom;
+  const cfg = Object.assign({}, S.cfg, { rm: "" });
+  const r = await getJSON(`/api/kx/specs?gen=${S.g.id}&config=${encodeURIComponent(JSON.stringify(cfg))}`);
+  if (r.error || S.partsFor === r.id) return;
+  S.partsFor = r.id;
+  S.parts = (await getJSON("/api/parts?id=" + encodeURIComponent(r.id))).parts || [];
+  if (S.open && S.tab === "Disassembly") showroomPanel();
+}
+function disassemblyHtml() {
+  const S = state.showroom, sp = S.specs || {}, rm = new Set(rmList());
+  loadParts();
+  if (!S.parts) return `<div class="srdesc">Loading components…</div>`;
+  const cats = [...new Set(S.parts.map(p => p.category))];
+  const inst = S.parts.filter(p => !rm.has(p.key)).length;
+  let h = `<div class="srdis">
+    <div class="srdsum">Mass <b>${Math.round(sp.mass_kg)} kg</b> · power <b>${sp.power_kw} kW</b> · installed <b>${inst}</b> · removed <b>${S.parts.length - inst}</b> of ${S.parts.length}</div>
+    <div><button data-strip="all">Strip to the chassis</button><button data-strip="none" ${rm.size ? "" : "disabled"}>Install everything</button></div>`;
+  for (const c of cats) {
+    const ps = S.parts.filter(p => p.category === c), nr = ps.filter(p => rm.has(p.key)).length;
+    h += `<div class="srdcat"><span>${c}</span> <button data-rmcat="${c}" data-on="1" ${nr === ps.length ? "disabled" : ""}>Remove all</button><button data-rmcat="${c}" data-on="0" ${nr ? "" : "disabled"}>Install all</button></div>`;
+    for (const p of ps) {
+      const off = rm.has(p.key);
+      h += `<div class="srdrow ${off ? "off" : ""}" title="${p.effect || ""}"><span class="nm">${off ? "✕" : "●"} ${p.name}</span>
+        <span class="kg">${p.mass_kg ? p.mass_kg.toFixed(p.mass_kg < 10 ? 1 : 0) + " kg" : ""}</span>
+        <button data-rm="${p.key}" data-on="${off ? "0" : "1"}">${off ? "Install" : "Remove"}</button></div>`;
+      if (off && p.effect) h += `<div class="srdeff">${p.effect}</div>`;
+    }
+  }
+  if (rm.size) h += `<div class="srdcat"><span>Removed</span></div><div class="srdesc">${S.parts.filter(p => rm.has(p.key)).map(p => p.name).join(", ")}</div>`;
+  return h + `</div>`;
+}
+
 // Why an option can't be fitted with the rest of the build ("" if it can).
 function kxBlocked(g, cfg, slot, opt) {
   for (const r of g.rules) {
@@ -1916,11 +2133,11 @@ function kxBlocked(g, cfg, slot, opt) {
 function showroomPanel() {
   const S = state.showroom, g = S.g, sp = S.specs || {}, P = g.presets.find(p => p.key === S.preset) || {};
   const row = (k, v) => `<tr><td>${k}</td><td>${v}</td></tr>`;
-  const saved = savedFor(g.id), brand = g.id.startsWith("kx_") || g.id.startsWith("tora") ? "KESTREL" : "CUSTOMIZE";
-  const changed = g.slots.filter(sl => S.cfg[sl.key] !== g.stock[sl.key]).length;
+  const saved = savedFor(g.id), brand = g.id.startsWith("kx_") || g.id.startsWith("tora") || g.id === "aoba" ? "KESTREL" : "CUSTOMIZE";
+  const changed = g.slots.filter(sl => S.cfg[sl.key] !== g.stock[sl.key]).length, nrm = rmList().length;
   let h = `<div class="srbrand">${brand}</div><h1>${g.name}</h1><div class="srera">${g.era}</div>
     <div class="srpresets">${g.presets.map(p => `<button data-preset="${p.key}" class="${p.key === S.preset ? "sel" : ""}">${p.name}</button>`).join("")}</div>
-    <div class="srdesc">${S.preset === "custom" ? `Custom build: ${changed} part${changed === 1 ? "" : "s"} changed from stock.` : P.desc || ""}</div>
+    <div class="srdesc">${S.preset === "custom" ? `Custom build: ${changed} part${changed === 1 ? "" : "s"} changed from stock${nrm ? `, ${nrm} component${nrm === 1 ? "" : "s"} removed` : ""}.` : P.desc || ""}</div>
     <table class="srspecs">${row("Engine", sp.engine)}${row("Power", `${sp.power_kw} kW @ ${Math.round(sp.power_rpm)} rpm`)}${row("Torque", `${Math.round(sp.torque_nm)} N·m`)}
     ${row("Weight", `${Math.round(sp.mass_kg)} kg · ${sp.power_to_weight} W/kg`)}${row("Drivetrain", sp.drivetrain)}${row("Gearbox", `${sp.gears}-speed, ${Math.round(sp.shift_s * 1000)} ms shifts`)}
     ${row("Suspension", `${sp.spring_kNm} kN/m springs, ${sp.travel_mm} mm travel, ${sp.ride_mm} mm floor`)}${row("Tyres", sp.tyres)}
@@ -1931,7 +2148,9 @@ function showroomPanel() {
       <button data-act="save">Save as new</button><button data-act="overwrite" ${S.saved < 0 ? "disabled" : ""}>Update</button>
       <button data-act="rename" ${S.saved < 0 ? "disabled" : ""}>Rename</button><button data-act="dup" ${S.saved < 0 ? "disabled" : ""}>Duplicate</button>
       <button data-act="del" ${S.saved < 0 ? "disabled" : ""}>Delete</button></div>
-    <h2>Parts</h2><div class="srtabs">${TABS.filter(t => g.slots.some(sl => (SLOT_TAB[sl.key] || "Body") === t)).map(t => `<button data-tab="${t}" class="${t === S.tab ? "sel" : ""}">${t}</button>`).join("")}</div><div class="srbuild">`;
+    <h2>Parts</h2><div class="srtabs">${TABS.filter(t => t === "Disassembly" || t === "Paint" || g.slots.some(sl => (SLOT_TAB[sl.key] || "Body") === t)).map(t => `<button data-tab="${t}" class="${t === S.tab ? "sel" : ""}">${t}</button>`).join("")}</div><div class="srbuild">`;
+  if (S.tab === "Disassembly") h += disassemblyHtml();
+  if (S.tab === "Paint") h += paintHtml();
   for (const sl of g.slots) {
     if ((SLOT_TAB[sl.key] || "Body") !== S.tab) continue;
     const mod = S.cfg[sl.key] !== g.stock[sl.key];
@@ -1950,23 +2169,36 @@ function showroomPanel() {
   el.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { S.tab = b.dataset.tab; showroomPanel(); });
   el.querySelectorAll("[data-load]").forEach(b => b.onclick = () => showroomLoad(Number(b.dataset.load)));
   el.querySelectorAll("select[data-slot]").forEach(x => x.onchange = () => showroomSet(x.dataset.slot, x.value));
+  el.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => setRemoved([b.dataset.rm], b.dataset.on === "1"));
+  el.querySelectorAll("[data-rmcat]").forEach(b => b.onclick = () => setRemoved(partsInCat(b.dataset.rmcat), b.dataset.on === "1"));
+  el.querySelectorAll("[data-strip]").forEach(b => b.onclick = () => {
+    const p = (S.parts || []).filter(x => ["Body panels", "Lights", "Glass & mirrors", "Trim & accessories", "Interior"].includes(x.category) && x.key !== "steering_wheel");
+    setRemoved(b.dataset.strip === "all" ? p.map(x => x.key) : rmList(), b.dataset.strip === "all");
+  });
   const name = () => (el.querySelector("#srname").value || "").trim() || `${g.name.split(" ").slice(-1)[0]} build ${savedFor(g.id).length + 1}`;
   const act = (a, fn) => { const b = el.querySelector(`[data-act="${a}"]`); if (b) b.onclick = fn; };
-  act("save", () => { const l = savedFor(g.id); l.push({ name: name(), cfg: Object.assign({}, S.cfg) }); setSaved(g.id, l); S.saved = l.length - 1; showroomPanel(); });
-  act("overwrite", () => { const l = savedFor(g.id); if (l[S.saved]) { l[S.saved].cfg = Object.assign({}, S.cfg); setSaved(g.id, l); } showroomPanel(); });
+  // Saved configurations carry their paint (livery) with the parts.
+  act("save", () => { const l = savedFor(g.id); l.push({ name: name(), cfg: Object.assign({}, S.cfg), paint: clone(S.liv) }); setSaved(g.id, l); S.saved = l.length - 1; showroomPanel(); });
+  act("overwrite", () => { const l = savedFor(g.id); if (l[S.saved]) { l[S.saved].cfg = Object.assign({}, S.cfg); l[S.saved].paint = clone(S.liv); setSaved(g.id, l); } showroomPanel(); });
   act("rename", () => { const l = savedFor(g.id); if (l[S.saved]) { l[S.saved].name = name(); setSaved(g.id, l); } showroomPanel(); });
-  act("dup", () => { const l = savedFor(g.id); const c = l[S.saved]; if (c) { l.push({ name: c.name + " (copy)", cfg: Object.assign({}, c.cfg) }); setSaved(g.id, l); S.saved = l.length - 1; } showroomPanel(); });
+  act("dup", () => { const l = savedFor(g.id); const c = l[S.saved]; if (c) { l.push({ name: c.name + " (copy)", cfg: Object.assign({}, c.cfg), paint: clone(c.paint) }); setSaved(g.id, l); S.saved = l.length - 1; } showroomPanel(); });
   act("del", () => { const l = savedFor(g.id); l.splice(S.saved, 1); setSaved(g.id, l); S.saved = -1; showroomPanel(); });
   act("lights", () => { S.lights = !S.lights; showroomPanel(); });
   act("back", () => closeShowroom());
-  act("drive", () => { cmd("vehicle", S.id); closeShowroom(false); });
+  act("drive", () => { setActiveLivery(g.id, S.liv); cmd("vehicle", S.id); closeShowroom(false); });
+  if (S.tab === "Paint") paintBind(el);
 }
 {
   const view = () => document.getElementById("srview");
-  addEventListener("pointerdown", e => { if (state.showroom.open && e.target === view()) state.showroom.drag = [e.clientX, e.clientY]; });
-  addEventListener("pointerup", () => { if (state.showroom.open) state.showroom.drag = null; });
+  addEventListener("pointerdown", e => {
+    if (!state.showroom.open || e.target !== view()) return;
+    if (paintPointer("down", e)) { state.showroom.idle = 0; return; } // drawing on the car
+    state.showroom.drag = [e.clientX, e.clientY];
+  });
+  addEventListener("pointerup", e => { if (state.showroom.open) { paintPointer("up", e); state.showroom.drag = null; } });
   addEventListener("pointermove", e => {
     const S = state.showroom;
+    if (S.open && paintPointer("move", e)) { S.idle = 0; return; }
     if (!S.open || !S.drag) return;
     S.yaw -= (e.clientX - S.drag[0]) * 0.008;
     S.pitch = Math.min(1.2, Math.max(-0.05, S.pitch + (e.clientY - S.drag[1]) * 0.006));
@@ -1989,6 +2221,7 @@ function renderShowroom(dt, w, h) {
   S.pop = Math.min(1, Math.max(0, S.pop + (S.lights ? 1 : -1) * dt / 0.6));
   const target = [0, 0, 0.55], cp = Math.cos(S.pitch);
   const eye = [target[0] + S.dist * cp * Math.cos(S.yaw), target[1] + S.dist * cp * Math.sin(S.yaw), target[2] + S.dist * Math.sin(S.pitch)];
+  S.cam = { eye, target, fov: 0.62, aspect: (w - panelW) / h }; // for painting on the preview
   gl.uniformMatrix4fv(U.uVP, false, mul(perspective(0.62, (w - panelW) / h, 0.1, 200), lookAt(eye, target, [0, 0, 1])));
   gl.uniform3fv(U.uSun, V.norm([0.35, 0.55, 0.85])); gl.uniform3fv(U.uSunCol, [1, 0.98, 0.95]); gl.uniform3fv(U.uAmb, [0.85, 0.88, 0.95]);
   gl.uniform3fv(U.uCam, eye); gl.uniform3fv(U.uFog, [0.08, 0.085, 0.1]); gl.uniform1f(U.uFogK, 0.004);
@@ -1996,11 +2229,13 @@ function renderShowroom(dt, w, h) {
   drawMesh(cached("srfloor", b => addCylY(b, [0, 0, 0], 1, 0.01, qaxis([1, 0, 0], Math.PI / 2), [0.16, 0.16, 0.18], 0, 48)), trs([0, 0, -0.012], [1, 0, 0, 0], [4.2, 4.2, 1]));
   if (!topo || topo === "loading") { if (!topo) topology(S.id); return; }
   const saved = state.lights; // the preview has its own light switch
-  state.lights = { sel: null, popup: S.pop, level: { head: S.lights ? 7 : 0, high: 0, rear: 6, dome: S.lights ? 5 : 0, dash: 6, extra: S.lights ? 7 : 0 } };
-  const out = [], glass = [];
-  buildVehicle(topo, topo.rest, () => true, null, out, glass, { rpm: 900, redline: 7000, speed: 0, throttle: 0, brake: 0, clutch: 0 }, 0, null, null);
+  state.lights = { sel: null, popup: S.pop, preview: { head: S.lights, high: false }, level: { head: S.lights ? 7 : 0, high: 0, rear: 6, dome: S.lights ? 5 : 0, dash: 6, extra: S.lights ? 7 : 0 } };
+  const out = [], glass = [], liv = S.liv || null, tex = liv && liveryTexture(liv, topo), dd = tex ? [] : null;
+  buildVehicle(topo, topo.rest, i => !topo.removedSet.has(i), topo.restVis || null, out, glass, { rpm: 900, redline: 7000, speed: 0, throttle: 0, brake: 0, clutch: 0 }, 0, null, null, liv, dd);
   state.lights = saved;
   const m = dynMesh("srcar", out); drawMesh(m);
+  drawStruts(topo, topo.rest, i => !topo.removedSet.has(i));
+  if (dd) drawDecals([{ tex, data: dd }]);
   for (const wh of topo.wheels || []) {
     const X = [wh[3], 0, 0], Z = [0, 0, wh[3]], p = [wh[0], wh[1], wh[2]];
     if (wh[4] > 0.4) for (const s of [-1, 1]) drawWheel(basis(V.add(p, [0, s * wh[4] * 0.26, 0]), X, [0, wh[4] * 0.47, 0], Z), topo.rim || [0.6, 0.6, 0.6], topo.spokes);
@@ -2029,7 +2264,7 @@ function openGarage(open = true) {
   const pv = playerVehicle(), cur = pv ? list.findIndex(v => v.id === pv.def) : -1;
   G.sel = cur >= 0 ? cur : 0;
   el.innerHTML = `<h1>Choose a vehicle</h1><div class="gsub">← → select · Enter spawn · J / Esc close</div><div class="ggrid">` +
-    list.map((v, i) => `<div class="gcard${v.trailer ? " gtrailer" : ""}" data-i="${i}"><div class="gimg"></div><div class="gname">${v.trailer ? "Trailer: " : ""}${v.name}</div>${v.trailer ? "" : `<div class="gkx">${isKX(v.id) ? "9 configurations · " : ""}customize${savedFor(v.id).length ? ` · ${savedFor(v.id).length} saved` : ""}</div>`}
+    list.map((v, i) => `<div class="gcard${v.trailer ? " gtrailer" : ""}" data-i="${i}"><div class="gimg"></div><div class="gname">${v.trailer ? "Trailer: " : ""}${v.name}</div>${v.trailer ? "" : `<div class="gkx">${isKX(v.id) ? configCount(v.id) + " configurations · " : ""}customize${savedFor(v.id).length ? ` · ${savedFor(v.id).length} saved` : ""}</div>`}
       <div class="gstats">${v.trailer ? `${Math.round(v.mass_kg)} kg · parks behind you · K to hitch (trucks only)` : `${v.engine} · ${Math.round(v.power_kw)} kW · ${v.drivetrain} · ${Math.round(v.mass_kg)} kg`}${v.category === "truck" ? " · tows" : ""}</div>
       <div class="gdesc">${v.description || ""}</div>
       ${pv && v.id === pv.def ? `<div class="gcur">current</div>` : ""}</div>`).join("") + `</div>`;
@@ -2073,9 +2308,11 @@ function vehiclePreview(topo) {
     const L = V.norm([0.3, 0.6, 0.9]), R = topo.rest;
     const tris = []; // [p0, p1, p2, colour, emissive]
     const P = i => [R[i * 3], R[i * 3 + 1], R[i * 3 + 2]];
+    const gone = topo.removedSet || new Set();
     for (let t = 0; t < topo.tris.length / 3; t++) {
       const m = topo.mats[t];
       if (m >= 6) continue; // inner trim / engine bay: only seen once panels are lost
+      if (gone.has(topo.tris[t * 3]) || gone.has(topo.tris[t * 3 + 1]) || gone.has(topo.tris[t * 3 + 2]) || (topo.restVis && topo.restVis[t] === "0")) continue;
       tris.push([P(topo.tris[t * 3]), P(topo.tris[t * 3 + 1]), P(topo.tris[t * 3 + 2]), m === 1 ? [0.06, 0.09, 0.12] : matColor(topo, m), m === 4 || m === 5]);
     }
     for (const wh of topo.wheels || []) {
@@ -2146,9 +2383,14 @@ canvas.addEventListener("mousedown", e => {
     return;
   }
   drag = [e.clientX, e.clientY]; canvas.style.cursor = "grabbing";
+  state.clickAt = [e.clientX, e.clientY];
 });
 addEventListener("mouseup", e => {
   if (state.interact.on && e.button === 0) { releaseGrab(); return; }
+  // A click (no drag) on foot presses a dump truck's control button.
+  const c = state.clickAt;
+  state.clickAt = null;
+  if (c && e.button === 0 && walking() && Math.hypot(e.clientX - c[0], e.clientY - c[1]) < 5) pressButton();
   drag = null; canvas.style.cursor = state.interact.on ? "crosshair" : "grab";
 });
 canvas.addEventListener("wheel", e => {
@@ -2158,6 +2400,7 @@ canvas.addEventListener("wheel", e => {
 }, { passive: false });
 addEventListener("mousemove", e => {
   if (e.target === canvas) state.interact.mouse = [e.offsetX, e.offsetY];
+  if (!drag) updateButtonHover();
   if (!drag) return;
   const dx = (e.clientX - drag[0]) * 0.005, dy = (e.clientY - drag[1]) * 0.005;
   drag = [e.clientX, e.clientY];
@@ -2283,7 +2526,7 @@ const audio = {
     this.filter.frequency.setTargetAtTime(300 + 1800 * t.throttle + fire * 2, now, 0.05);
     // Ignition off: no combustion, only the fading whirr of an engine spinning down.
     const spin = t.ignition === false ? 0.5 * Math.min(t.rpm / 1500, 1) ** 2 : 1;
-    this.engineGain.gain.setTargetAtTime((0.12 + 0.18 * (t.ignition === false ? 0 : t.throttle)) * spin, now, 0.05);
+    this.engineGain.gain.setTargetAtTime((0.12 + 0.18 * (t.ignition === false ? 0 : t.throttle)) * spin * (t.noExhaust ? 1.9 : 1), now, 0.05);
     const paved = t.surfaces.length && (t.surfaces[0] === "asphalt" || t.surfaces[0] === "concrete");
     this.squeal.gain.setTargetAtTime(paved ? Math.min(Math.max(t.slip * 3, 0), 1) * 0.5 : 0, now, 0.05);
     this.gravel.gain.setTargetAtTime(!paved && t.contact ? Math.min(Math.abs(t.speed) / 20, 1) * 0.4 : 0, now, 0.08);
@@ -2389,6 +2632,11 @@ async function sendFrame(input) {
       if (state.signal.side) state.signal.side = null;
       state.beacons = false;
       state.signal.player = f.player;
+    }
+    if (state.litPlayer !== f.player) { // a new vehicle after dark: headlights on (L switches them off)
+      state.litPlayer = f.player;
+      const pv = playerVehicle();
+      if (f.night && pv && !pv.head && !walking()) cmd("lights", "on");
     }
     if (state.interact.holding && !f.grab && !state.interact.msgs.length) state.interact.holding = false; // object vanished
   } catch (e) {

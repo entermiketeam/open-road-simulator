@@ -42,6 +42,11 @@ type Def struct {
 	LiftArea   float64 // Cl·A (m²), positive = downforce
 	Color      [3]float32
 	Look       Look // styling of bolt-on parts and the interior
+	// Tipper, if set, gives the vehicle a hydraulic tipping body (tipper.go).
+	Tipper *TipperSpec `json:"-"`
+	// Removed lists the components taken off in this configuration
+	// (remove.go); empty for a complete vehicle.
+	Removed []string `json:"-"`
 	// Upgrade, if set, modifies a copy of the definition into its unlockable
 	// upgraded version (see Upgraded).
 	Upgrade func(*Def) `json:"-"`
