@@ -40,6 +40,18 @@ const (
 	PartChassisFront
 	PartChassisRear
 	PartTipper // dump truck tipping body
+	// Wheel-arch liners (liners.go).
+	PartLinerFL
+	PartLinerFR
+	PartLinerRL
+	PartLinerRR
+	// Physical interior (cabin.go).
+	PartDash
+	PartColumn
+	PartSeatL
+	PartSeatR
+	PartSeatRear
+	PartConsole
 	NumParts
 )
 
@@ -51,6 +63,8 @@ var partNames = [NumParts]string{
 	"taillight_l", "taillight_r", "mirror_l", "mirror_r",
 	"plate_front", "plate_rear", "exhaust", "extra",
 	"chassis_front", "chassis_rear", "tipper",
+	"liner_fl", "liner_fr", "liner_rl", "liner_rr",
+	"dashboard", "steering_column", "seat_l", "seat_r", "seat_rear", "console",
 }
 
 func (p Part) String() string { return partNames[p] }

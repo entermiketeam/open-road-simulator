@@ -363,7 +363,7 @@ func (bb *BodyBuild) addParts(def *Def) {
 			bb.mount(part, pr.edge(0, 0), nil, 3000, hold) // latch
 			bb.doorSkin(look, pr, dr, y, ys, zb, zt)
 			bb.doorDecor(def, pr, dr, y, ys, zb, zt, di)
-			bb.doorStops(part, pr)
+			bb.doorStops(part, pr, dr, side)
 		}
 	}
 
@@ -391,6 +391,7 @@ func (bb *BodyBuild) addParts(def *Def) {
 	// --- Trunk lid, tailgate or hatch.
 	var trunkNodes []int32
 	switch {
+	case def.Tipper != nil: // dump truck: the tipping body brings its own tailgate (tipper.go)
 	case sh.OpenBed: // pickup tailgate, hinged at the bottom
 		x := bb.xr - 0.035
 		w := tail.hw * 0.92

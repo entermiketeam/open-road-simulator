@@ -13,8 +13,19 @@ func partDrift(v *Vehicle) (float64, string) {
 	v.Frame.Update(v.Body)
 	inv := v.Frame.Q.Conj()
 	worst, which := 0.0, ""
+	gate := map[int32]bool{}
+	if tb := v.build.Tip; tb != nil {
+		for _, n := range tb.gate {
+			gate[n] = true
+		}
+	}
 	for i, n := range v.Body.Nodes {
 		if !v.build.attached[int32(i)] || n.Disabled {
+			continue
+		}
+		if Part(n.Part) == PartTipper || gate[int32(i)] {
+			// A 2 t body resting on the frame (and the gate hanging from it)
+			// follows the frame's flex; TestDumpTruckTipper checks it sits flat.
 			continue
 		}
 		local := inv.Rotate(n.Pos.Sub(v.Frame.C)).Add(v.Frame.RestC)

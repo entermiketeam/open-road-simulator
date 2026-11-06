@@ -331,6 +331,14 @@ const KEY_LABELS = {
   refuel: "Refuel (hold, stopped at a pump)",
 };
 const key = a => state.settings.keys[a] || DEFAULT_KEYS[a];
+// Fuel use multiplier. Realistic consumption (×1) barely moves the gauge
+// in a game session, so the default is the 6× game rate; saves from before
+// that default (fuelRateV unset, realistic was the default) move to it.
+function fuelRate() {
+  const S = state.settings;
+  if (S.fuelRateV !== 2) { if (S.fuelRate === undefined || S.fuelRate === 1) S.fuelRate = 6; S.fuelRateV = 2; saveSettings(); }
+  return S.fuelRate;
+}
 function saveSettings() { localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings)); }
 const CAMERAS = ["Chase", "Cockpit", "Hood", "Free"];
 // Skin materials (see sim/vehicle/parts.go): paint, glass, trim, underbody,
@@ -1167,6 +1175,7 @@ function drawMissionGlow(dt) {
   drawGhostCarLights();
   drawSignals();
   drawExhaust(dt);
+  drawSmoke(dt);
   drawUnderglow();
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   gl.uniform1f(U.uAlpha, 1);
@@ -1584,6 +1593,15 @@ function hud() {
   };
   arrow(228, -1, signalLit("left")); arrow(252, 1, signalLit("right"));
   if (t.ignition === false) { g.fillStyle = "#f44"; g.font = "bold 13px sans-serif"; g.fillText("IGNITION OFF", 240, 228); }
+  // Warning lamps from the engine's real state: oil pressure (red) and
+  // engine damage (amber), lit only while the engine has the fault.
+  {
+    g.font = "bold 10px sans-serif"; g.textAlign = "center";
+    const oilLow = t.oil !== undefined && t.oil < 0.3 && t.running;
+    g.fillStyle = oilLow ? "#f33" : "rgba(255,60,60,0.13)"; g.fillText("OIL", 222, 62);
+    const check = (t.engineHealth ?? 1) < 0.85 && t.ignition !== false;
+    g.fillStyle = check ? "#ffa21a" : "rgba(255,162,26,0.13)"; g.fillText("ENGINE", 258, 62);
+  }
   if (t.tank) { // fuel gauge between the dials, warning lamp when low
     const frac = t.fuel / t.tank, low = frac < 0.12, now = performance.now() / 1000;
     g.fillStyle = "rgba(255,255,255,0.15)"; g.fillRect(205, 196, 70, 8);
@@ -1614,6 +1632,10 @@ function hud() {
   cell(-6, 50, 3, 66, "frame"); cell(83, 50, 3, 66, "frame");
   cell(-6, 118, 3, 44, "chassis_rear"); cell(83, 118, 3, 44, "chassis_rear");
   const S = t.structure || {};
+  // The physical interior inside the cabin outline: dashboard, seats, console.
+  const icell = (x, y, w, h, n) => { if (state.catalog.parts.includes(n)) { d.fillStyle = "#111"; d.fillRect(cx + x - 1, cy + y - 1, w + 2, h + 2); cell(x, y, w, h, n); } };
+  icell(14, 53, 52, 5, "dashboard"); icell(17, 68, 16, 14, "seat_l"); icell(47, 68, 16, 14, "seat_r");
+  icell(36, 66, 8, 20, "console"); icell(16, 95, 48, 10, "seat_rear");
   for (const j of S.JammedDoors || []) { // jammed doors: a white outline
     const r = { door_fl: [0, 50, 8, 34], door_fr: [72, 50, 8, 34], door_rl: [0, 86, 8, 30], door_rr: [72, 86, 8, 30] }[j];
     if (r) { d.strokeStyle = "#fff"; d.lineWidth = 1.5; d.strokeRect(cx + r[0] - 1, cy + r[1] - 1, r[2] + 2, r[3] + 2); }
@@ -1624,6 +1646,9 @@ function hud() {
     if (w.flat) x = Math.max(x, 0.6);
     if (w.broken) x = 1;
     d.fillStyle = w.off ? "#333" : damageColor(x); d.fillRect(cx + wp[i][0], cy + wp[i][1], 10, 28);
+    // The arch liner over this wheel: a bar above it (dark once lost).
+    const ln = ["liner_fl", "liner_fr", "liner_rl", "liner_rr"][i];
+    if (ln) { d.fillStyle = lost.has(ln) ? "#333" : damageColor(P(ln)); d.fillRect(cx + wp[i][0], cy + wp[i][1] - 6, 10, 4); }
     if ((S.Rub || [])[i] && !w.off) { d.strokeStyle = "#f80"; d.lineWidth = 2; d.strokeRect(cx + wp[i][0] - 1, cy + wp[i][1] - 1, 12, 30); } // fender rubbing the tyre
   });
   d.font = "12px sans-serif"; d.fillStyle = t.engineTemp > 115 ? "#f44" : "#eee";
@@ -1631,9 +1656,16 @@ function hud() {
   d.fillStyle = "#eee";
   d.fillText(`Chassis F ${Math.round(P("chassis_front") * 100)}% cabin ${Math.round(P("frame") * 100)}% R ${Math.round(P("chassis_rear") * 100)}%` +
     `  bend ${Math.round((S.Bend || 0) * 100)} cm${S.Intrusion > 0.02 ? `  intrusion ${Math.round(S.Intrusion * 100)} cm` : ""}`, 12, 207);
+  const inner = [];
+  if ((S.LooseSeats || []).length) inner.push(`${S.LooseSeats.length} seat${S.LooseSeats.length > 1 ? "s" : ""} torn loose`);
+  if (S.ColumnCollapse > 0.01) inner.push(`column -${Math.round(S.ColumnCollapse * 100)} cm`);
+  if (S.SteeringLost) inner.push("steering lost");
   d.fillText(lost.size ? `Lost: ${[...lost].slice(0, 4).join(", ")}${lost.size > 4 ? "…" : ""}` :
     `Radiator ${Math.round(P("radiator") * 100)}%${S.Rack > 0.05 ? `  steering ${Math.round(S.Rack * 100)}% bent` : ""}${(S.JammedDoors || []).length ? "  doors jammed" : ""}`, 12, 242);
-  d.fillText(`G lat ${t.latG.toFixed(2)}  long ${t.longG.toFixed(2)}   ${(t.odometer / 1000).toFixed(1)} km`, 12, 262);
+  if (inner.length || S.Interior > 0.05) { // the interior's state replaces the g-meter line once it is damaged
+    d.fillStyle = S.SteeringLost ? "#f66" : "#eee";
+    d.fillText(`Interior ${Math.round((S.Interior || 0) * 100)}%  ${inner.join(", ")}`, 12, 262);
+  } else d.fillText(`G lat ${t.latG.toFixed(2)}  long ${t.longG.toFixed(2)}   ${(t.odometer / 1000).toFixed(1)} km`, 12, 262);
 }
 
 // Achievement notification (shown once when unlocked).
@@ -1686,9 +1718,11 @@ function buildMenu() {
     &nbsp; Speed ${sel("tr_spd", [["slow", "Slow"], ["normal", "Normal"], ["fast", "Fast"]], T.speed)}</div>
     <div class="row">Maximum traffic vehicles <input type="range" id="tr_max" min="1" max="24" step="1" value="${T.max}"> <span id="tr_maxv">${T.max}</span>
     <span class="desc">Traffic drives on the map's roads with full soft-body physics near you; above 16 cars needs a fast CPU.</span></div>`;
-  const FR = state.settings.fuelRate ?? 1;
+  const FR = fuelRate();
   html += `<h2>Fuel</h2><div class="row">Fuel use <select id="fuelrate"><option value="0" ${FR == 0 ? "selected" : ""}>Off (never runs out)</option>
-    <option value="1" ${FR == 1 ? "selected" : ""}>Realistic</option><option value="5" ${FR == 5 ? "selected" : ""}>Fast (5×)</option></select>
+    <option value="1" ${FR == 1 ? "selected" : ""}>Realistic (a tank lasts ~600 km)</option>
+    <option value="6" ${FR == 6 ? "selected" : ""}>Game (6×: a tank lasts ~1–2 hours of driving)</option>
+    <option value="15" ${FR == 15 ? "selected" : ""}>Fast (15×)</option></select>
     <button data-cmd="fuel_delivery" data-keep="1">Emergency fuel delivery (+15 L)</button>
     <span class="desc">Refuel at petrol stations: stop at a pump and hold ${key("refuel").replace(/^Key/, "")}.</span></div>`;
   html += `<h2>Display</h2><label><input type="checkbox" id="setfps"> Show FPS counter (F)</label><label><input type="checkbox" id="sethelp"> Show controls help (H)</label>`;
@@ -1963,6 +1997,38 @@ function updatePopups(dt) {
   L.popup = Math.min(1, Math.max(0, L.popup + (up ? 1 : -1) * dt / 0.6));
 }
 // Glows around the player's lit lamps (stronger at night).
+// Engine smoke: puffs rise from each damaged engine at the rate and in the
+// colour the server reports (white steam, blue-grey oil smoke, black soot),
+// then drift up, spread and fade; a moving car leaves a trail.
+const SMOKE_COL = { steam: [0.92, 0.93, 0.95], oil: [0.42, 0.45, 0.52], black: [0.06, 0.06, 0.06] };
+// Drawn in the transparent pass (blending on, depth writes off).
+function drawSmoke(dt) {
+  const f = state.frame;
+  dt = Math.min(0.1, dt || 0);
+  const P = state.smoke || (state.smoke = []);
+  for (const v of (f && f.vehicles) || []) {
+    const s = v.smoke;
+    if (!s || v.far) continue;
+    const acc = state.smokeAcc || (state.smokeAcc = {});
+    acc[v.id] = (acc[v.id] || 0) + dt * (4 + 26 * s.k);
+    while (acc[v.id] >= 1 && P.length < 400) {
+      acc[v.id] -= 1;
+      const j = () => (Math.random() - 0.5) * 0.4;
+      P.push({ p: [s.p[0] + j(), s.p[1] + j(), s.p[2]], v: [j() * 0.5, j() * 0.5, 0.8 + 0.8 * s.k], age: 0,
+        life: 1.6 + 2.2 * s.k, r: 0.15 + 0.15 * s.k, col: SMOKE_COL[s.kind] || SMOKE_COL.oil, a: 0.25 + 0.35 * s.k });
+    }
+  }
+  for (let i = P.length - 1; i >= 0; i--) {
+    const q = P[i];
+    q.age += dt;
+    if (q.age > q.life) { P.splice(i, 1); continue; }
+    q.p = V.add(q.p, V.scale(q.v, dt));
+    q.v[2] *= 1 - 0.4 * dt; // buoyancy fades as it cools
+    const k = q.age / q.life, r = q.r * (1 + 3 * k);
+    gl.uniform1f(U.uAlpha, q.a * (1 - k) * Math.min(1, q.age * 6));
+    drawMesh(cached("smoke" + q.col, b => addSphere(b, [0, 0, 0], 1, q.col, 0)), trs(q.p, [1, 0, 0, 0], [r, r, r]));
+  }
+}
 function drawLampGlows() {
   const f = state.frame, pv = playerVehicle(), t = f && f.telemetry;
   const topo = playerTopo();
@@ -2467,6 +2533,13 @@ const audio = {
     };
     this.squeal = noise("bandpass", 950, 8);
     this.gravel = noise("lowpass", 350, 1);
+    // Damaged-engine layers (silent unless the engine is running damaged):
+    // a metallic knock at crank rate and a bearing / valve-train rattle.
+    this.knockOsc = c.createOscillator(); this.knockOsc.type = "square";
+    const kf = c.createBiquadFilter(); kf.type = "bandpass"; kf.frequency.value = 1400; kf.Q.value = 4;
+    this.knock = c.createGain(); this.knock.gain.value = 0;
+    this.knockOsc.connect(kf); kf.connect(this.knock); this.knock.connect(master); this.knockOsc.start();
+    this.rattle = noise("bandpass", 2600, 3);
     this.master = master;
   },
   // Turn-signal relay: tick when the lamp lights, tock when it goes dark.
@@ -2517,16 +2590,30 @@ const audio = {
     // Ignition: the starter cranks when it's switched on.
     if (this.lastIgn === false && t.ignition === true && !walking()) for (let i = 0; i < 5; i++) burst(this, this.ctx.currentTime + i * 0.13, 0.1, 450, 0.3);
     this.lastIgn = t.ignition;
-    if (dead) { this.engineGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.15); this.squeal.gain.value = 0; this.gravel.gain.value = 0; return; }
     const now = this.ctx.currentTime, cyl = 6;
+    // Engine audio state, taken from the engine's real condition every
+    // frame: stopped (only the spin-down of a turning engine), running
+    // normally, or running damaged (knock, rattle and misfires in
+    // proportion to the damage). A repaired engine sounds clean again at
+    // once; nothing is latched from earlier.
+    const running = !dead && (t.running !== undefined ? t.running : t.ignition !== false && t.rpm > 300);
+    const dmg = running ? Math.min(1, Math.max(0, 1 - (t.engineHealth ?? 1))) : 0, mis = running ? (t.misfire || 0) : 0;
+    this.knock.gain.setTargetAtTime(dmg > 0.12 ? 0.05 + 0.25 * dmg : 0, now, 0.05);
+    this.rattle.gain.setTargetAtTime(dmg > 0.2 ? Math.min(0.35, dmg * 0.4 * Math.min(1, t.rpm / 2500)) : 0, now, 0.08);
+    if (dead) { this.engineGain.gain.setTargetAtTime(0, now, 0.15); this.squeal.gain.value = 0; this.gravel.gain.value = 0; return; }
     const fire = Math.max(t.rpm, 300) / 60 * cyl / 2;
     this.osc[0].frequency.setTargetAtTime(fire, now, 0.02);
     this.osc[1].frequency.setTargetAtTime(fire * 0.5, now, 0.02);
     this.osc[2].frequency.setTargetAtTime(fire * 0.25, now, 0.02);
     this.filter.frequency.setTargetAtTime(300 + 1800 * t.throttle + fire * 2, now, 0.05);
-    // Ignition off: no combustion, only the fading whirr of an engine spinning down.
-    const spin = t.ignition === false ? 0.5 * Math.min(t.rpm / 1500, 1) ** 2 : 1;
-    this.engineGain.gain.setTargetAtTime((0.12 + 0.18 * (t.ignition === false ? 0 : t.throttle)) * spin * (t.noExhaust ? 1.9 : 1), now, 0.05);
+    this.knockOsc.frequency.setTargetAtTime(Math.max(t.rpm, 300) / 120, now, 0.02); // a knock every second turn
+    // Not running (switched off, stalled, seized, out of fuel): no
+    // combustion, only the fading whirr of an engine still spinning down.
+    const spin = running ? 1 : 0.5 * Math.min(t.rpm / 1500, 1) ** 2;
+    let gain = (0.12 + 0.18 * (running ? t.throttle : 0)) * spin * (t.noExhaust ? 1.9 : 1);
+    // Misfires: the note drops out for a moment, with a pop in the exhaust.
+    if (mis > 0.05 && Math.random() < mis * 0.35) { gain *= 0.25; if (Math.random() < 0.4) burst(this, now, 0.05, 160, 0.15 + 0.3 * mis); }
+    this.engineGain.gain.setTargetAtTime(gain, now, mis > 0.05 ? 0.012 : 0.05);
     const paved = t.surfaces.length && (t.surfaces[0] === "asphalt" || t.surfaces[0] === "concrete");
     this.squeal.gain.setTargetAtTime(paved ? Math.min(Math.max(t.slip * 3, 0), 1) * 0.5 : 0, now, 0.05);
     this.gravel.gain.setTargetAtTime(!paved && t.contact ? Math.min(Math.abs(t.speed) / 20, 1) * 0.4 : 0, now, 0.08);
@@ -2683,7 +2770,7 @@ function loop(now) {
   state.tire = tireMesh();
   for (const v of state.catalog.vehicles.concat(state.catalog.trailers || [])) topology(v.id);
   sendTraffic();
-  cmd("fuel_rate", "", state.settings.fuelRate ?? 1);
+  cmd("fuel_rate", "", fuelRate());
   const cam = /cam=(\d)/.exec(location.hash); // e.g. #cam=1 starts in the cockpit
   if (cam) state.camMode = Number(cam[1]) % 4;
   requestAnimationFrame(loop);

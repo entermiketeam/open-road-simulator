@@ -22,8 +22,8 @@ func (b *Body) Components() ([]int32, int) {
 	}
 	for i := range b.Beams {
 		bm := &b.Beams[i]
-		if bm.Broken || bm.Gap > 0 || b.Nodes[bm.A].Disabled || b.Nodes[bm.B].Disabled {
-			continue // contact stops only push: they don't hold anything on
+		if bm.Broken || (bm.Gap > 0 && !bm.Cage) || b.Nodes[bm.A].Disabled || b.Nodes[bm.B].Disabled {
+			continue // contact stops only push: they don't hold anything on (unless they cage it)
 		}
 		ra, rb := find(bm.A), find(bm.B)
 		if ra != rb {

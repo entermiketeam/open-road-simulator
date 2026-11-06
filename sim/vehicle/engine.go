@@ -92,6 +92,7 @@ func (bb *BodyBuild) engineBay(def *Def) {
 	if len(bb.Engine) < 2 || def.Powertrain.Engine.Electric {
 		return
 	}
+	bb.engineBlock(def) // the engine as a stiff soft-body block (enginephys.go)
 	sh := bb.shape
 	last := len(bb.sts) - 1
 	ex := def.EngineX

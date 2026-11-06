@@ -73,6 +73,8 @@ type Wheel struct {
 	rubTime                 float64   // seconds of hard rubbing at speed (cuts the tyre)
 	arch                    []int32   // structure nodes around the arch (fender rub)
 	archRest                []float64 // their rest distance from the hub
+	liner                   []int32   // the arch liner's nodes (liners.go)
+	linerAx                 float64   // liner contact force on the wheel along the strut (N)
 	Flat                    bool      // punctured tire
 	Broken                  bool      // suspension collapsed
 	Detached                bool      // wheel came off (now a separate body)
@@ -267,7 +269,13 @@ func (w *Wheel) step(we *wheelEnv, partner *Wheel) (extTorque, resist float64) {
 	// Bump stop: progressive polyurethane stop over the last 3 cm, with
 	// some hysteresis damping so a big compression doesn't kick back.
 	stopC := 0.3 * 2 * math.Sqrt(d.BumpStopK*d.WheelMass)
-	if stop := w.S - (d.Travel - 0.03); stop > 0 {
+	// A collapsed corner (broken strut or spring seat) lets the wheel ride
+	// up past its bump stop into the arch, into the liner and bodywork.
+	travel := d.Travel
+	if w.Broken {
+		travel += 0.07
+	}
+	if stop := w.S - (travel - 0.03); stop > 0 {
 		fs += d.BumpStopK * stop * (1 + stop/0.03)
 		if w.SVel > 0 {
 			fs += stopC * w.SVel * math.Min(1, stop/0.01)
@@ -285,15 +293,15 @@ func (w *Wheel) step(we *wheelEnv, partner *Wheel) (extTorque, resist float64) {
 
 	// Unsprung mass along the axis.
 	m := d.WheelMass
-	aAx := (fTire.Dot(up) + fSide.Dot(up) - fs + m*we.gravity.Dot(up)) / m
+	aAx := (fTire.Dot(up) + fSide.Dot(up) + w.linerAx - fs + m*we.gravity.Dot(up)) / m
 	w.VAx += aAx * dt
 	w.SVel = w.VAx - vP.Dot(up)
 	w.S += w.SVel * dt
 
 	// Hard travel limits transfer the remaining momentum to the chassis.
 	limit := 0.0
-	if w.S > d.Travel {
-		w.S = d.Travel
+	if w.S > travel {
+		w.S = travel
 		limit = m * w.SVel / dt
 	} else if w.S < 0 {
 		w.S = 0

@@ -62,7 +62,7 @@ type server struct {
 	traffic     *traffic.Manager // AI traffic of the current world
 	trafficSet  traffic.Settings // the player's traffic settings (kept across maps)
 	trafficT    float64          // sim time of the last traffic update
-	fuelScale   float64          // fuel use: 0 off, 1 realistic, 5 fast (player's vehicles)
+	fuelScale   float64          // fuel use: 0 off, 1 realistic, 6 game (default), 15 fast (player's vehicles)
 	fuelT       float64          // sim time of the last refuelling update
 	fuelWarned  bool
 	walkT       float64
@@ -82,7 +82,7 @@ func main() {
 	if *profile != "" {
 		achPath, progPath = filepath.Join(*profile, "achievements.json"), filepath.Join(*profile, "progress.json")
 	}
-	s := &server{timeScale: 1, ach: achievements.Open(achPath), prog: progress.Open(progPath), dev: *dev, trafficSet: traffic.DefaultSettings(), fuelScale: 1}
+	s := &server{timeScale: 1, ach: achievements.Open(achPath), prog: progress.Open(progPath), dev: *dev, trafficSet: traffic.DefaultSettings(), fuelScale: 6}
 	s.missions = missions.New(s.prog, s.ach)
 	if err := s.loadMap(*mapName, *car); err != nil {
 		log.Fatal(err)
@@ -439,6 +439,15 @@ type vehicleState struct {
 	Head    bool         `json:"head,omitempty"`  // headlights switched on
 	High    bool         `json:"high,omitempty"`  // high beams
 	Tip     *tipState    `json:"tip,omitempty"`   // dump truck tipping body
+	Smoke   *smokeState  `json:"smoke,omitempty"` // engine smoke from real damage
+}
+
+// smokeState: where an engine smokes from, how much (0..1) and what kind
+// (steam, oil, black).
+type smokeState struct {
+	P    [3]float32 `json:"p"`
+	K    float32    `json:"k"`
+	Kind string     `json:"kind"`
 }
 
 // tipState is a dump truck's tipper for the client: ram extension, the
@@ -540,6 +549,9 @@ func (s *server) handleFrame(rw http.ResponseWriter, r *http.Request) {
 				v.Lights.Head = world.IsNight(w.Hour()) // traffic drives with dipped lights after dark
 			}
 			st.Head, st.High = v.Lights.Head, v.Lights.High
+			if p, k, kind := v.EngineSmoke(); k > 0 {
+				st.Smoke = &smokeState{P: f3(p), K: float32(k), Kind: kind}
+			}
 			if v.HasTipper() {
 				pos, c := v.TipperState()
 				pr := v.ButtonPressed()
@@ -706,6 +718,7 @@ func telemetryJSON(v *vehicle.Vehicle) map[string]any {
 		"engineHealth": t.EngineHealth, "engineTemp": t.EngineTemp, "coolant": t.Coolant,
 		"damage": t.Damage, "latG": t.LatG, "longG": t.LongG, "abs": t.ABSActive, "tcs": t.TCSActive,
 		"esc": v.ESCActive(), "structure": v.Damage.Structure,
+		"running": v.EngineRunning(), "misfire": v.EngineMisfire(), "oil": v.OilLevel(),
 		"odometer": t.Odometer, "parts": v.Damage.Parts, "wheels": wheels, "detached": detachedParts(v),
 		"slip": maxSlip, "contact": contact, "surfaces": surfaces, "ignition": !v.KeyOff, "noExhaust": v.NoExhaust,
 		"fuel": v.Fuel, "tank": v.Def.Tank(), "fuelRate": v.FuelRate, "diesel": v.Def.Diesel(),
@@ -868,8 +881,8 @@ func (s *server) command(cmd, arg string, val float64) {
 		case !set.Enabled && was:
 			s.say("Traffic off")
 		}
-	case "fuel_rate": // menu: fuel use off (0), realistic (1), fast (5)
-		s.fuelScale = Clamp(val, 0, 10)
+	case "fuel_rate": // menu: fuel use off (0), realistic (1), game (6), fast (15)
+		s.fuelScale = Clamp(val, 0, 20)
 		w.With(s.player, func(v *vehicle.Vehicle) { v.FuelScale = s.fuelScale })
 	case "fuel_delivery": // menu: a can of fuel brought to you
 		got := 0.0

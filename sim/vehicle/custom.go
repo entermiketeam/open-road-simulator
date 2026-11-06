@@ -366,7 +366,7 @@ func customSlots(d *Def) ([]KXSlot, []KXRule) {
 	}
 	dash := []string{"vintage", "sport", "offroad", "work", "city", "estate", "kx80", "kx00"}
 	if truck {
-		dash = []string{"commercial", "cabover", "hauler", "fire"}
+		dash = []string{"commercial", "cabover", "hauler", "tipper", "fire"}
 	}
 	var dopts []KXOption
 	dopts = append(dopts, stock("Factory dashboard"))
@@ -442,5 +442,5 @@ var lampNames = map[string]string{
 var dashNames = map[string]string{
 	"vintage": "1980s wood-trim dash", "sport": "Sport dash", "offroad": "Off-road dash", "work": "Work-truck dash",
 	"city": "Compact-car dash", "estate": "Family dash", "kx80": "1990 binnacle dash", "kx00": "2000s screen dash",
-	"commercial": "Van dash", "cabover": "Cab-over dash", "hauler": "Long-haul dash", "fire": "Fire-service dash",
+	"commercial": "Van dash", "cabover": "Cab-over dash", "hauler": "Long-haul dash", "tipper": "Work-truck dash", "fire": "Fire-service dash",
 }

@@ -50,6 +50,7 @@ type tipBuild struct {
 	ramMax        float64
 	front         int32 // ram top node (front wall)
 	latch         []int32
+	gate          []int32 // tailgate nodes
 	buttons       [2]Vec3 // rest positions: raise, lower
 	buttonAnchor  [3]int32
 	x0, x1, zb, h float64
@@ -170,8 +171,8 @@ func (bb *BodyBuild) buildTipper(def *Def) {
 		case Part(bm.Part) == PartChassisRear && bm.Deform > 0:
 			bm.K, bm.Deform, bm.Hardening = 6*bb.st.Frame.K, 2*bb.st.Frame.Deform, bb.st.Frame.Hardening
 		case Part(bm.Part) == PartFrame && bm.Deform > 0 && b.Nodes[bm.A].Rest.X < x1+0.3 && b.Nodes[bm.B].Rest.X < x1+0.3:
-			// The subframe under the body doubles the rails' bending stiffness.
-			bm.K *= 3
+			// The subframe under the body stiffens the rails several times over.
+			bm.K *= 5
 		}
 	}
 
@@ -216,7 +217,7 @@ func (bb *BodyBuild) buildTipper(def *Def) {
 			p := b.Nodes[fn].Rest
 			for _, t := range bb.nearest(p, 1, frame0(bb, p.X, 0.6)) {
 				l := p.Dist(b.Nodes[t].Rest)
-				b.AddBeam(fn, t, softbody.BeamSpec{K: 6e6, C: 4000, Gap: 0.004 / l}, int(PartTipper))
+				b.AddBeam(fn, t, softbody.BeamSpec{K: 6e6, C: 4000, Gap: 0.001 / l}, int(PartTipper))
 			}
 		}
 	}
@@ -225,16 +226,28 @@ func (bb *BodyBuild) buildTipper(def *Def) {
 	// the tipper (see tipperStep).
 	gx := x0 - 0.04
 	c := [4]Vec3{V(gx, hw, zb+0.02), V(gx, -hw, zb+0.02), V(gx, -hw, zb+h-0.02), V(gx, hw, zb+h-0.02)}
-	nt := len(b.Tris)
+	nt, nbm := len(b.Tris), len(b.Beams)
 	pr := bb.panel(PartTrunk, c, 2, 1, V(1, 0, 0), 0.05, 140, MatPaint, MatTrim)
+	tb.gate = pr.all
+	for i := nbm; i < len(b.Beams); i++ { // a braced steel gate, not a sheet-metal door skin
+		b.Beams[i].K, b.Beams[i].C = 2e6, 1600
+	}
 	for i := nt; i < len(b.Tris); i++ { // only the face towards the load collides
 		b.Tris[i].Ghost = b.Tris[i].Material == MatPaint
 	}
 	top := []int32{rs[0].tl, rs[0].tr, rs[1].tl, rs[1].tr}
-	bb.mount(PartTrunk, pr.edge(-1, 1), top, 60e3, k)
+	// Heavy hinges along the top edge (a 140 kg steel gate: the generic
+	// part mounts would let it sag).
+	gateHinge := softbody.BeamSpec{K: 2e6, C: 1500, BreakForce: 60e3 * k, BreakStrain: 0.06}
+	for _, gn := range pr.edge(-1, 1) {
+		for _, t := range bb.spanning(b.Nodes[gn].Rest, 3, top) {
+			id := b.AddBeam(gn, t, gateHinge, int(PartTrunk))
+			bb.MountBeams[PartTrunk] = append(bb.MountBeams[PartTrunk], id)
+		}
+	}
 	for _, gn := range pr.edge(-1, 0) {
 		for _, t := range bb.spanning(b.Nodes[gn].Rest, 2, []int32{rs[0].fl, rs[0].fr, rs[1].fl, rs[1].fr}) {
-			id := b.AddBeam(gn, t, mountSpec(25e3, k, b.Nodes[gn].Mass), int(PartTrunk))
+			id := b.AddBeam(gn, t, softbody.BeamSpec{K: 1.5e6, C: 1200, BreakForce: 25e3 * k, BreakStrain: 0.06}, int(PartTrunk))
 			tb.latch = append(tb.latch, id)
 		}
 	}

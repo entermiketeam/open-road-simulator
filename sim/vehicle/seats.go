@@ -20,7 +20,7 @@ type Seat struct {
 }
 
 // steering-wheel radius per interior style (matches interior.go).
-var wheelRadius = map[string]float64{"vintage": 0.2, "sport": 0.17, "work": 0.21, "offroad": 0.19, "commercial": 0.23, "micro": 0.19, "cabover": 0.24, "hauler": 0.25, "fire": 0.24, "city": 0.18, "estate": 0.19, "bus": 0.26}
+var wheelRadius = map[string]float64{"vintage": 0.2, "sport": 0.17, "work": 0.21, "offroad": 0.19, "commercial": 0.23, "micro": 0.19, "cabover": 0.24, "hauler": 0.25, "tipper": 0.25, "fire": 0.24, "city": 0.18, "estate": 0.19, "bus": 0.26}
 
 const seatRecline = 0.25 // matches the seat backs' tilt
 
@@ -66,7 +66,7 @@ func (v *Vehicle) Seats() []Seat {
 				s.Hands[i] = V(cx+0.12, y+side*0.12*scale, cushionTop+0.14*scale)
 			}
 		}
-		return Seat{Name: name, Driver: driver, Spec: s, Anchor: v.build.seatAnchor(cx - 0.1)}
+		return Seat{Name: name, Driver: driver, Spec: s, Anchor: v.seatAnchorAt(cx, y)}
 	}
 	passengerY := -eye.Y
 	if commercial {
@@ -85,6 +85,22 @@ func (v *Vehicle) Seats() []Seat {
 		}
 	}
 	return seats
+}
+
+// seatAnchorAt is the anchor an occupant at (x, y) sits on: the rail nodes
+// of the physical seat there (cabin.go), so a dummy moves with its seat
+// when the seat bends or is torn off its rails.
+func (v *Vehicle) seatAnchorAt(x, y float64) [3]int32 {
+	if cb := v.build.Cabin; cb != nil && len(cb.seats) > 0 {
+		best, bi := math.Inf(1), -1
+		for i, sa := range cb.seats {
+			if d := math.Hypot(sa.x-x, sa.y-y); d < best {
+				best, bi = d, i
+			}
+		}
+		return cb.seats[bi].anchor()
+	}
+	return v.build.seatAnchor(x - 0.1)
 }
 
 // seatAnchor returns the three body nodes of the structural station

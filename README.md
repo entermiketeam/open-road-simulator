@@ -269,6 +269,67 @@ If vehicles or terrain render inside-out on your platform, enter
 | Menu (vehicles, maps, teleport, cameras, settings) | Tab / M / Esc | Start |
 | Toggle help | F1 | |
 
+**Cabin structure and physical interior.** The cabin has a real
+skeleton under its trim:
+* **Floor tunnel:** a spine of nodes braced to both sills.
+* **Cross-car beam:** a steel tube behind the dashboard, running from
+  A-pillar to A-pillar and propped on the tunnel.
+* **Roll cage:** when fitted, it is real tubing between the floor and the
+  roof, and stiffens the roof.
+
+The interior is soft body too. The dashboard, the steering column, every
+seat and the centre console are their own node/beam assemblies, bolted to
+the skeleton with breakable mounts. Their frames yield and stay bent, and
+the bolts tear when overloaded. What happens depends on the direction and
+force of the impact:
+* **Rear impact:** the seat backs bend at the recliners.
+* **Severe frontal impact:** the crushed front pushes the steering
+  intermediate shaft, so the column telescopes back towards the driver.
+* **Side impact:** the door caves in onto the cabin cross structure (which
+  gives way plastically) and then onto the seat beside it.
+
+Torn-loose seats stay caged inside the cabin. The decor and the crash test
+dummies ride on these nodes, so you see the damage on the model.
+Indicators that used to be estimated from damage percentages are now
+measured from the structure:
+* **Steering rack:** the front cross member squeezed or shifted.
+* **Jammed doors:** the opening skewed or squeezed, the door bent, or its
+  latch out of line.
+* **Lost steering:** the column torn loose or its shaft broken.
+
+The damage diagram shows the interior inside the cabin outline.
+
+**Engine.** The engine is a stiff block in the soft body: eight corner
+nodes around its two mass nodes, with beams yielding at about 20× the
+force of body panels, and collision faces, so other vehicles hit a hard
+block. When the nose crumples far enough it meets the block, and the block
+is driven back into the firewall and the cabin structure. The mounts
+yield and tear. Engine damage comes from the block's own deformation (it
+can crack), torn or yielded mounts, how far the engine has been shoved
+out of place, and blows to the block. A damaged engine loses power,
+misfires and knocks. A cracked block leaks its oil in about half a minute
+(red OIL lamp); run dry, the engine wears and seizes. A stalled (not
+seized) engine restarts when you press the throttle. Smoke comes only
+from real faults: white steam from a holed radiator or an overheating
+engine, blue-grey smoke from burning oil, black smoke from heavy
+misfiring under load. The engine sound follows its state each frame:
+silent when stopped, clean when healthy, knocking, rattling and
+misfiring in proportion to the damage, and clean again after a repair.
+
+**Wheel-arch liners.** Every wheel arch has a plastic liner over the
+tyre: its own small node/beam shell, clipped to the arch structure. It
+rides on the body, so a crushed fender or bent rail pushes it into the
+wheel. The plastic dents and stays dented, cracks when stretched, and
+pieces or the whole liner fall out as loose parts once their clips fail.
+The tyre is a solid for the liner: a liner that ends up inside the tyre
+is pushed out and dragged by the tread, and the wheel feels the
+reaction (load into the suspension, a braking torque). A liner left
+hanging is torn up and ripped out by the spinning wheel. A collapsed
+suspension corner lets the wheel ride up past its bump stop into the
+liner. In normal driving (full lock, bumps, full suspension travel) the
+tyres never touch their liners. The damage diagram shows each liner as a
+bar above its wheel, and liners can be removed in the Disassembly tab.
+
 **Headlights.** Each vehicle has its own light switch: L turns the
 headlights on and off, Shift+L the high beams, and the number keys still
 set the intensity of the selected channel. The switch stays with the
@@ -312,8 +373,12 @@ Every map except the Forest of the Forgotten has petrol stations beside
 its roads. Stop at a pump and hold **Y** to fill up at 1.5 L/s.
 
 Recovering the car (R) does not refill the tank; the menu (Tab → Fuel)
-has an emergency delivery of 15 L. Fuel use can be set to off, realistic
-or fast (5×). Traffic cars never run dry.
+has an emergency delivery of 15 L. Fuel use can be set to off, realistic,
+game (6×, the default) or fast (15×). Consumption follows the power the
+engine makes: about 1 L/h idling, 9 L/100 km for the sedan at 50 km/h
+(realistic) and 25–40 L/h flat out. At the realistic rate a tank lasts
+600 km, so a session hardly moves the gauge; the game rate makes a tank
+last one to two hours of driving. Traffic cars never run dry.
 
 **Customization.** In the J menu, every vehicle opens a full-screen
 customizer before you drive it. It has a large 3D preview you can drag to

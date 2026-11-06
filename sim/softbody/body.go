@@ -44,6 +44,11 @@ type BeamSpec struct {
 	// through another (a door skin bearing on the cabin) without gluing
 	// them together.
 	Gap float64
+	// Cage makes a contact stop also count as a connection for the
+	// connectivity check: a part caged inside a structure (a seat torn off
+	// its rails inside the cabin) stays with it instead of being shed as
+	// a loose piece; it can only rattle within its gaps.
+	Cage bool
 }
 
 // Beam is a damped spring between two nodes. Its rest length moves when the
@@ -62,6 +67,7 @@ type Beam struct {
 	PlasticWork float64 // joules absorbed by plastic deformation
 	LastForce   float64 // last spring+damper force, + = tension
 	Gap         float64 // contact stop (see BeamSpec.Gap); 0 = ordinary beam
+	Cage        bool    // contact stop that keeps its part with the body (BeamSpec.Cage)
 	slack       bool    // contact stop not engaged this step
 	dir         Vec3    // unit direction A->B from the last force pass
 }
@@ -134,7 +140,7 @@ func (b *Body) AddBeam(a, c int32, s BeamSpec, part int) int32 {
 	b.Beams = append(b.Beams, Beam{
 		A: a, B: c, Rest: l, Rest0: l, K: s.K, C: s.C,
 		Deform: s.Deform, Hardening: s.Hardening,
-		BreakForce: s.BreakForce, BreakStrain: s.BreakStrain, Part: part, Gap: s.Gap,
+		BreakForce: s.BreakForce, BreakStrain: s.BreakStrain, Part: part, Gap: s.Gap, Cage: s.Cage,
 	})
 	return int32(len(b.Beams) - 1)
 }
@@ -201,6 +207,18 @@ func (b *Body) AccumulateBeams() {
 			}
 			bm.slack = false
 			fs := bm.K * (l - engage)
+			// A stop with a yield force stands for structure that crushes
+			// (cross members, a pillar): past it, the stop gives way
+			// plastically and the gap stays closed by that much.
+			if bm.Deform > 0 && -fs > bm.Deform {
+				newEngage := l + bm.Deform/bm.K
+				work := (engage - newEngage) * bm.Deform
+				bm.PlasticWork += work
+				b.PartWork[bm.Part] += work
+				bm.Rest = newEngage / (1 - bm.Gap)
+				bm.Deform *= 1 + bm.Hardening*(engage-newEngage)/bm.Rest0
+				fs = -bm.Deform
+			}
 			bm.LastForce = fs
 			fv := dir.Scale(fs)
 			na.Force = na.Force.Add(fv)

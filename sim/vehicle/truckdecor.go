@@ -45,6 +45,20 @@ func (bb *BodyBuild) truckGrille(l Look, a int, c Vec3, nose *station) bool {
 			k.box(cc.Add(V(0.015, s*(w+0.03), 0)), V(0.025, 0.035, ht+0.06), QuatIdent, l.Chrome, "")
 		}
 		k.box(cc.Add(V(0.04, 0, ht+0.1)), V(0.012, 0.18, 0.05), QuatIdent, l.Chrome, "") // name plate
+	case "tipper_guard": // dump truck: black mesh grille behind a steel guard
+		w, ht := nose.hw*0.55, h*0.34
+		cc := c.Add(V(0, 0, -h*0.12))
+		k.box(cc, V(0.02, w, ht), QuatIdent, colBlack, "")
+		for i := -5; i <= 5; i++ {
+			for _, a := range []float64{0.7, -0.7} {
+				k.box(cc.Add(V(0.012, float64(i)*w/5.5, 0)), V(0.006, 0.006, ht*0.98), QuatFromAxisAngle(V(1, 0, 0), a*0.25), V3c(0.15, 0.15, 0.16), "")
+			}
+		}
+		for _, s := range []float64{-1, 1} { // guard uprights and rails
+			k.box(cc.Add(V(0.07, s*w*0.6, 0)), V(0.03, 0.035, ht+0.05), QuatIdent, V3c(0.12, 0.12, 0.12), "")
+			k.box(cc.Add(V(0.07, 0, s*ht*0.6)), V(0.03, w+0.04, 0.03), QuatIdent, V3c(0.12, 0.12, 0.12), "")
+		}
+		k.box(cc.Add(V(0.04, 0, ht+0.1)), V(0.012, 0.18, 0.05), QuatIdent, l.Chrome, "") // name plate
 	case "fire": // chrome grille, red surround, white "rescue" band
 		w, ht := nose.hw*0.5, h*0.18
 		k.box(c, V(0.02, w, ht), QuatIdent, l.Chrome, "")

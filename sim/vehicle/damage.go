@@ -59,7 +59,7 @@ func (v *Vehicle) updateDamage(dt float64) {
 	}
 
 	// Engine: mount/engine-bay deformation. Heavy intrusion destroys it.
-	d.Engine = math.Min(1, d.Parts[PartEngine]*1.5)
+	d.Engine = v.engineDamage() // block, mounts, displacement, blows and oil (enginephys.go)
 	d.Radiator = d.Parts[PartRadiator]
 	if v.noRadiator {
 		d.Radiator, v.coolant = 0, 0 // nothing to leak: there is no coolant at all

@@ -83,6 +83,8 @@ var partNamesUI = map[string]string{
 	"taillight_l": "Taillight, left", "taillight_r": "Taillight, right", "mirror_l": "Mirror, left", "mirror_r": "Mirror, right",
 	"plate_front": "Front number plate", "plate_rear": "Rear number plate", "exhaust": "Exhaust and silencer",
 	"windows": "All windows (glass)", "radiator": "Radiator and fans", "engine": "Engine",
+	"liner_fl": "Wheel-arch liner, front left", "liner_fr": "Wheel-arch liner, front right",
+	"liner_rl": "Wheel-arch liner, rear left", "liner_rr": "Wheel-arch liner, rear right",
 }
 
 func catOf(key string) string {
@@ -178,7 +180,13 @@ func RemovableParts(d *Def) []Removable {
 	}
 	if bb.Radiator >= 0 && len(bb.Engine) > 0 && !d.Powertrain.Engine.Electric && d.Category != CategoryTrailer {
 		add("radiator", "", bb.Body.Nodes[bb.Radiator].Mass, "No coolant: the engine overheats under load")
-		add("engine", "", nodesMass(bb.Body, bb.Engine), "No engine: the vehicle can only roll")
+		var engine []int32 // the whole block: its mount nodes and its corners (enginephys.go)
+		for i := range bb.Body.Nodes {
+			if Part(bb.Body.Nodes[i].Part) == PartEngine {
+				engine = append(engine, int32(i))
+			}
+		}
+		add("engine", "", nodesMass(bb.Body, engine), "No engine: the vehicle can only roll")
 	}
 	groups := map[string]bool{}
 	for _, dc := range bb.Decor {
@@ -186,7 +194,15 @@ func RemovableParts(d *Def) []Removable {
 	}
 	for _, p := range decorParts {
 		if groups[p.key] {
-			out = append(out, Removable{Key: p.key, Name: p.name, Category: p.cat, MassKg: p.kg, Effect: p.effect})
+			kg := p.kg
+			if cb := bb.Cabin; cb != nil && len(cb.byKey[p.key]) > 0 {
+				if physicalInterior[p.key] {
+					kg = nodesMass(bb.Body, cb.byKey[p.key]) // its physical assembly
+				} else {
+					kg += nodesMass(bb.Body, cb.byKey[p.key]) // decor plus its physical parts (console)
+				}
+			}
+			out = append(out, Removable{Key: p.key, Name: p.name, Category: p.cat, MassKg: kg, Effect: p.effect})
 		}
 	}
 	for axle, a := range []*AxleDef{&d.Front, &d.Rear} {
@@ -215,11 +231,17 @@ func (d *Def) removedSet() map[string]bool {
 	return m
 }
 
-// removedDecorMass is the nominal mass of removed decor components.
+// physicalInterior are decor components that also have nodes of their own
+// (cabin.go): their mass leaves with their nodes.
+// ("trim" is mostly carpet and panels, decor: its nominal mass stays; a
+// console's own nodes come on top.)
+var physicalInterior = map[string]bool{"seats": true, "dashboard": true, "steering_wheel": true}
+
+// removedDecorMass is the nominal mass of removed decor-only components.
 func removedDecorMass(d *Def) float64 {
 	rm, m := d.removedSet(), 0.0
 	for _, p := range decorParts {
-		if rm[p.key] {
+		if rm[p.key] && !physicalInterior[p.key] {
 			m += p.kg
 		}
 	}
@@ -257,6 +279,13 @@ func (v *Vehicle) applyRemovals() {
 	take := func(idx []int32) {
 		for _, i := range idx {
 			gone[i] = true
+		}
+	}
+	if cb := bb.Cabin; cb != nil { // physical interior components
+		for key, nodes := range cb.byKey {
+			if rm[key] {
+				take(nodes)
+			}
 		}
 	}
 	for i, key := range bb.groupKeys() {

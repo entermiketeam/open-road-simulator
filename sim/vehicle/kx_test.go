@@ -35,7 +35,8 @@ func TestKXPresetsDrive(t *testing.T) {
 				}
 				v.Input.Throttle = 1
 				t100 := 0.0
-				run(v, e, 12, func(tt float64) {
+				// 14 s: the catalogues include the Aoba's fleet taxi (~12.3 s to 100).
+				run(v, e, 14, func(tt float64) {
 					if t100 == 0 && v.ForwardSpeed() > 100/3.6 {
 						t100 = tt
 					}

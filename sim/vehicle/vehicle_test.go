@@ -245,7 +245,10 @@ func TestSevereCrashHurtsEngine(t *testing.T) {
 	if v.Damage.Radiator > 0.3 {
 		e := provingGround()
 		v.Input.Throttle = 0.6
-		run(v, e, 60, nil)
+		// 90 s: a radiator just over the leak threshold (~0.3 since the
+		// interior's mass sits in the cabin, not spread into the nose)
+		// leaks slowly.
+		run(v, e, 90, nil)
 		if v.EngineTemp < 100 && v.coolant > 0.8 {
 			t.Fatalf("no coolant loss: temp %.0f coolant %.2f", v.EngineTemp, v.coolant)
 		}

@@ -106,7 +106,10 @@ type Vehicle struct {
 	removedPart                   [NumParts]bool
 	noBattery                     bool // battery removed: no electrics (lights)
 	tip                           tipperState
+	motor                         motorState     // engine block state (enginephys.go)
 	bendBase                      map[int32]Vec3 // settled frame shape (structure.go)
+	doorBase                      map[Part][4]float64
+	settled                       bool           // bendBase / doorBase are the settled shape
 	preBroken                     map[int32]bool // beams broken by removing components (not damage)
 	noEngine, noSteer, noRadiator bool
 	rough, noSeats                bool
@@ -145,6 +148,7 @@ func buildFor(def *Def) *BodyBuild {
 		sprung, def.EngineMass, def.EngineX, arch)
 	bb.paint = def.Color
 	bb.addParts(def)
+	bb.liners(def)
 	if def.Tipper != nil {
 		bb.buildTipper(def)
 	}
@@ -190,6 +194,9 @@ func (v *Vehicle) setupWheels() {
 				ss = -1
 			}
 			w := &Wheel{Def: ad, Axle: axle, Side: side, sideSign: ss}
+			if lb := v.build.Liner; lb != nil {
+				w.liner = lb.nodes[[2]int{axle, side}]
+			}
 			w.frame = softbody.NewFrame(b, v.build.Clusters[[2]int{axle, side}])
 			w.staticLoad = sprungW + ad.WheelMass*g
 			w.staticS = ad.StaticFrac * ad.Travel
@@ -295,6 +302,7 @@ func (v *Vehicle) Substep(dt float64, e *env.Environment, g Vec3) {
 	}
 	b.AccumulateBeams()
 	v.panelAero()
+	v.engineStep(dt)
 
 	// Aerodynamics: drag on all nodes, downforce through the axles.
 	vel := v.Frame.V
@@ -318,6 +326,7 @@ func (v *Vehicle) Substep(dt float64, e *env.Environment, g Vec3) {
 		partner := v.Wheels[i^1] // wheels are stored as L,R pairs per axle
 		w.Omega = v.ptWheels[i].Omega
 		ext, res := w.step(we, partner)
+		ext += w.linerContact(b) // the tyre against its arch liner
 		pw := &v.ptWheels[i]
 		pw.ExtTorque, pw.Resist = ext, res
 		pw.Seized = w.Broken && w.Contact && w.Def.Type == Independent
@@ -382,7 +391,7 @@ func (v *Vehicle) updateControls(dt float64) {
 	def := v.Def
 	speed := v.Frame.V.Len()
 	target := Clamp(v.Input.Steer, -1, 1)
-	if v.noSteer { // steering wheel removed: nothing turns the rack
+	if v.noSteer || v.Damage.Structure.SteeringLost { // steering wheel removed, or the column torn loose: nothing turns the rack
 		target = 0
 	}
 	if v.Assists.SteerAssist {

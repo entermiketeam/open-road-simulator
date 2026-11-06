@@ -22,7 +22,7 @@ func eyePoint(sh BodyShape) Vec3 {
 // (flat bus-style wheel, dash shifter, driver seat plus passenger bench).
 func baseStyle(s string) string {
 	switch s {
-	case "cabover", "hauler", "fire", "bus":
+	case "cabover", "hauler", "tipper", "fire", "bus":
 		return "commercial"
 	case "tora_p": // the pickup's bench seat
 		return "work"
@@ -54,6 +54,7 @@ func (bb *BodyBuild) interior(def *Def) {
 		"commercial": {0.23, 0.02, 0.95, 2, V3c(0.06, 0.06, 0.06), V3c(0.12, 0.12, 0.13), V3c(0.07, 0.07, 0.075), 2, false, "dash", 3},
 		"cabover":    {0.24, 0.022, 0.85, 2, V3c(0.05, 0.05, 0.05), V3c(0.2, 0.2, 0.21), V3c(0.1, 0.1, 0.11), 3, false, "dash", 2},
 		"hauler":     {0.25, 0.024, 0.6, 4, V3c(0.12, 0.08, 0.05), scaleCol(l.Cabin, 0.9), scaleCol(l.Cabin, 0.6), 4, false, "dash", 2},
+		"tipper":     {0.25, 0.024, 0.6, 3, V3c(0.05, 0.05, 0.05), V3c(0.16, 0.16, 0.17), V3c(0.09, 0.09, 0.1), 4, false, "dash", 2}, // work-truck cab: black wheel, grey plastics
 		"fire":       {0.24, 0.022, 0.85, 2, V3c(0.05, 0.05, 0.05), V3c(0.1, 0.1, 0.11), V3c(0.06, 0.06, 0.065), 3, false, "dash", 2},
 		"city":       {0.18, 0.02, 0.35, 3, colBlack, V3c(0.14, 0.14, 0.15), V3c(0.08, 0.08, 0.09), 2, false, "console", 3},
 		"estate":     {0.19, 0.018, 0.4, 2, V3c(0.1, 0.08, 0.06), scaleCol(l.Cabin, 0.9), scaleCol(l.Cabin, 0.6), 3, false, "console", 2},
@@ -69,11 +70,29 @@ func (bb *BodyBuild) interior(def *Def) {
 		"micro":      {0.19, 0.014, 0.8, 2, V3c(0.85, 0.82, 0.72), V3c(0.42, 0.72, 0.62), scaleCol(l.Cabin, 0.9), 2, true, "dash", 3},
 	}[l.Interior]
 
-	dashA := bb.stationAnchor(sh.CabinFront, false)
-	k := bb.kit(dashA)
 	dashRear := eye.X + 0.5
 	dashFront := sh.CabinFront - 0.02
 	dashTop := belt + 0.04
+	axis := V(-math.Cos(cs.wheelTilt), 0, math.Sin(cs.wheelTilt)) // steering axis, towards the driver
+	wc := V(eye.X+0.42, eye.Y, eye.Z-0.3)
+	if baseStyle(l.Interior) == "commercial" {
+		wc = V(eye.X+0.38, eye.Y, eye.Z-0.38)
+	}
+	// The interior is physical (cabin.go): every piece below is anchored to
+	// its own assembly, which is bolted to the cabin skeleton.
+	cb := bb.cabinStructure(def, eye, floor, dashFront, dashRear, dashTop, wc, axis, cs)
+	k := bb.kit(bb.anchor(cb.dash[0], cb.dash[1], cb.dash[4]))
+	kw := bb.kit(bb.anchor(cb.column[1], cb.column[0], cb.dash[0]))
+	seatKit := func(y float64, rear bool) kit {
+		best, bi := math.Inf(1), 0
+		for i, sa := range cb.seats {
+			if d := math.Abs(sa.y - y); sa.rear == rear && d < best {
+				best, bi = d, i
+			}
+		}
+		a := cb.seats[bi].anchor()
+		return bb.kit(bb.anchor(a[0], a[1], a[2]))
+	}
 	// Every section is a removable component (decor group, see remove.go).
 	defer func() { bb.group = "" }()
 	bb.group = "dashboard"
@@ -88,12 +107,10 @@ func (bb *BodyBuild) interior(def *Def) {
 	k.box(V(dashRear-0.01, 0, dashTop-0.22), V(0.015, 0.14, 0.1), QuatIdent, scaleCol(cs.dashCol, 0.6), "")
 
 	bb.group = "steering_wheel"
-	// --- Steering column, wheel and hub (rotate with steering).
-	axis := V(-math.Cos(cs.wheelTilt), 0, math.Sin(cs.wheelTilt)) // towards the driver
-	wc := V(eye.X+0.42, eye.Y, eye.Z-0.3)
-	if baseStyle(l.Interior) == "commercial" {
-		wc = V(eye.X+0.38, eye.Y, eye.Z-0.38)
-	}
+	// --- Steering column, wheel and hub (rotate with steering), on the
+	// physical column.
+	kd := k
+	k = kw
 	k.cyl(wc.Add(axis.Scale(-0.18)), axis, 0.03, 0.18, colBlack, "")
 	rim := k.ring(wc, axis, cs.wheelR, cs.wheelTube, cs.wheelCol)
 	rim.animate("steer", wc, axis)
@@ -123,6 +140,7 @@ func (bb *BodyBuild) interior(def *Def) {
 		}
 	}
 
+	k = kd
 	bb.group = "dashboard"
 	// --- Instrument cluster behind the wheel, with live needles.
 	gc := V(eye.X+0.62, eye.Y, eye.Z-0.16)
@@ -166,8 +184,8 @@ func (bb *BodyBuild) interior(def *Def) {
 
 	bb.group = "seats"
 	// --- Seats.
-	seatA := bb.kit(bb.stationAnchor(eye.X-0.1, false))
 	seat := func(y, halfW float64, col [3]float32, bolster bool) {
+		seatA := seatKit(y, false)
 		cushion := V(eye.X-0.05, y, floor+0.24)
 		seatA.box(cushion, V(0.24, halfW, 0.06), QuatFromAxisAngle(V(0, 1, 0), -0.08), col, "")
 		back := V(eye.X-0.33, y, floor+0.58)
@@ -182,14 +200,14 @@ func (bb *BodyBuild) interior(def *Def) {
 		}
 	}
 	headrest := func(y float64, col [3]float32) {
-		seatA.box(V(eye.X-0.42, y, floor+0.95), V(0.05, 0.12, 0.08), QuatIdent, col, "")
+		seatKit(y, false).box(V(eye.X-0.42, y, floor+0.95), V(0.05, 0.12, 0.08), QuatIdent, col, "")
 	}
 	switch {
 	case cs.bench: // work truck: one bench seat for the driver and passenger
 		seat(0, sh.HalfWidth-0.1, l.Seat, false)
 		headrest(0.36, l.Seat)
 		headrest(-0.36, l.Seat)
-		seatA.box(V(eye.X-0.05, 0, floor+0.31), V(0.2, 0.12, 0.012), QuatIdent, scaleCol(l.Seat, 0.6), "") // fold-down armrest
+		seatKit(0, false).box(V(eye.X-0.05, 0, floor+0.31), V(0.2, 0.12, 0.012), QuatIdent, scaleCol(l.Seat, 0.6), "") // fold-down armrest
 	case baseStyle(l.Interior) == "commercial": // driver seat + double passenger bench
 		py := -eye.Y + 0.03 // passenger bench centre
 		seat(eye.Y, 0.24, l.Seat, false)
@@ -202,21 +220,21 @@ func (bb *BodyBuild) interior(def *Def) {
 		seat(0.36, 0.25, l.Seat, bolster)
 		seat(-0.36, 0.25, l.Seat, bolster)
 		if l.Interior == "vintage" {
-			seatA.box(V(eye.X-0.05, 0, floor+0.25), V(0.22, 0.12, 0.05), QuatIdent, l.Seat, "") // bench centre
+			seatKit(0.36, false).box(V(eye.X-0.05, 0, floor+0.25), V(0.22, 0.12, 0.05), QuatIdent, l.Seat, "") // bench centre
 		} else {
 			headrest(0.36, l.Seat)
 			headrest(-0.36, l.Seat)
 		}
 		if l.Interior == "sport" {
 			for _, y := range []float64{0.36, -0.36} { // seat harness slots
-				seatA.box(V(eye.X-0.36, y, floor+0.85), V(0.02, 0.05, 0.03), QuatIdent, colBlack, "")
-				seatA.box(V(eye.X-0.25, y, floor+0.6), V(0.005, 0.03, 0.3), QuatFromAxisAngle(V(0, 1, 0), -0.25), l.Accent, "")
+				seatKit(y, false).box(V(eye.X-0.36, y, floor+0.85), V(0.02, 0.05, 0.03), QuatIdent, colBlack, "")
+				seatKit(y, false).box(V(eye.X-0.25, y, floor+0.6), V(0.005, 0.03, 0.3), QuatFromAxisAngle(V(0, 1, 0), -0.25), l.Accent, "")
 			}
 		}
 	}
 	if sh.FourDoor { // rear bench
 		rx := sh.DoorSplit - 0.45
-		rk := bb.kit(bb.stationAnchor(rx, false))
+		rk := seatKit(0, true)
 		rk.box(V(rx, 0, floor+0.24), V(0.24, sh.HalfWidth-0.12, 0.07), QuatIdent, l.Seat, "")
 		rk.box(V(rx-0.27, 0, floor+0.58), V(0.07, sh.HalfWidth-0.12, 0.3), QuatFromAxisAngle(V(0, 1, 0), -0.22), l.Seat, "")
 	}
@@ -240,10 +258,14 @@ func (bb *BodyBuild) interior(def *Def) {
 	bb.group = "trim"
 	tunnelX := eye.X + 0.15
 	switch cs.shifter {
-	case "column":
-		k.cyl(wc.Add(axis.Scale(-0.12)).Add(V(0, -0.1, 0.04)), V(0.2, -1, 0.3), 0.008, 0.11, l.Chrome, "")
-		k.sphere(wc.Add(axis.Scale(-0.1)).Add(V(0.02, -0.2, 0.07)), 0.018, colBlack, "")
+	case "column": // on the steering column
+		kw.cyl(wc.Add(axis.Scale(-0.12)).Add(V(0, -0.1, 0.04)), V(0.2, -1, 0.3), 0.008, 0.11, l.Chrome, "")
+		kw.sphere(wc.Add(axis.Scale(-0.1)).Add(V(0.02, -0.2, 0.07)), 0.018, colBlack, "")
 	case "console", "console_transfer":
+		fk := fk
+		if len(cb.console) == 4 { // on the physical console
+			fk = bb.kit(bb.anchor(cb.console[0], cb.console[1], cb.console[2]))
+		}
 		fk.box(V(tunnelX, 0, floor+0.14), V(0.42, 0.11, 0.14), QuatIdent, scaleCol(cs.dashCol, 1.2), "")
 		fk.cyl(V(tunnelX+0.15, 0, floor+0.36), V(0, 0, 1), 0.01, 0.08, l.Chrome, "")
 		fk.sphere(V(tunnelX+0.15, 0, floor+0.45), 0.03, colBlack, "")

@@ -125,7 +125,10 @@ type BodyBuild struct {
 	HoodLatch []int32          // the hood's latch fasteners (front edge)
 	HoodNodes []int32          // the hood panel
 	DoorNodes map[Part][]int32 // door panels (jams)
-	Tip       *tipBuild        // dump truck tipping body
+	doorInfo  map[Part]doorGeom
+	Tip       *tipBuild   // dump truck tipping body
+	Liner     *linerBuild // wheel-arch liners
+	Cabin     *cabinBuild // cabin skeleton and physical interior
 }
 
 // partGroup is one bolted assembly: its nodes and its fastener beams.
@@ -753,6 +756,47 @@ func (bb *BodyBuild) finalize(sprungMass, engineMass float64) {
 			d = bm.BreakForce
 		}
 		bb.PartCap[bm.Part] += d * bm.Rest0 * 0.15
+	}
+	bb.limitStops()
+}
+
+// stopBudget is the stiffness bound (s⁻²) a node may reach with its contact
+// stops: below the explicit-integration limit (TestNodeStiffnessIsStable).
+const stopBudget = 8.5e6
+
+// limitStops softens contact stops (door, hood and cabin cages) on nodes
+// whose total stiffness, now that the masses are final, would exceed the
+// integration budget. Ordinary beams are never changed; a stop only needs
+// to be stiff enough to hold its part back.
+func (bb *BodyBuild) limitStops() {
+	b := bb.Body
+	all := make([]float64, len(b.Nodes))
+	stop := make([]float64, len(b.Nodes))
+	for _, bm := range b.Beams {
+		ma, mb := b.Nodes[bm.A].Mass, b.Nodes[bm.B].Mass
+		cross := bm.K / math.Sqrt(ma*mb)
+		ta, tb := bm.K/ma+cross, bm.K/mb+cross
+		all[bm.A] += ta
+		all[bm.B] += tb
+		if bm.Gap > 0 {
+			stop[bm.A] += ta
+			stop[bm.B] += tb
+		}
+	}
+	scale := make([]float64, len(b.Nodes))
+	for i := range scale {
+		scale[i] = 1
+		if over := all[i] - stopBudget; over > 0 && stop[i] > 0 {
+			scale[i] = math.Max(0.15, 1-over/stop[i])
+		}
+	}
+	for i := range b.Beams {
+		bm := &b.Beams[i]
+		if bm.Gap > 0 {
+			if f := math.Min(scale[bm.A], scale[bm.B]); f < 1 {
+				bm.K *= f
+			}
+		}
 	}
 }
 

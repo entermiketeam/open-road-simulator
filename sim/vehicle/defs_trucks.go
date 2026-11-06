@@ -131,11 +131,11 @@ func init() {
 		},
 		MaxSteer: deg(37), SteerSpeed: deg(70), AssistLatG: 0.38, Ackermann: 0.9, DragArea: 0.85 * 7.5, LiftArea: 0,
 		Color: [3]float32{0.9, 0.55, 0.06},
-		Look: Look{Grille: "truck_bars", Headlight: "round", Taillight: "vertical", Mirror: "truck", Interior: "hauler",
+		Look: Look{Grille: "tipper_guard", Headlight: "round", Taillight: "vertical", Mirror: "truck", Interior: "tipper",
 			Extras: []string{"truck_steps", "fuel_tank", "exhaust_stack", "air_horns", "mudflaps"}, HeadlightY: 0.82, HeadlightDZ: 0.05, TaillightY: 0.85,
 			Chrome: V3c(0.8, 0.8, 0.78), Trim: V3c(0.05, 0.05, 0.05), Cabin: V3c(0.22, 0.2, 0.17),
 			Seat: V3c(0.2, 0.2, 0.22), Accent: V3c(0.1, 0.1, 0.1), RimColor: V3c(0.7, 0.7, 0.7), Spokes: 10},
-		Tipper: &TipperSpec{Height: 1.0, Mass: 2600, MaxAngle: deg(52), RaiseTime: 12, LowerTime: 9, Load: 3600, LoadRocks: 6},
+		Tipper: &TipperSpec{Height: 1.0, Mass: 2400, MaxAngle: deg(52), RaiseTime: 12, LowerTime: 9, Load: 3600, LoadRocks: 6},
 	})
 
 	// 9. Fire engine: cab-over crew cab, equipment body with roller-shutter
