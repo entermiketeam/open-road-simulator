@@ -179,10 +179,10 @@ func RemovableParts(d *Def) []Removable {
 		add("windows", "", 0, "Open window frames: things can pass through")
 	}
 	if bb.Radiator >= 0 && len(bb.Engine) > 0 && !d.Powertrain.Engine.Electric && d.Category != CategoryTrailer {
-		add("radiator", "", bb.Body.Nodes[bb.Radiator].Mass, "No coolant: the engine overheats under load")
-		var engine []int32 // the whole block: its mount nodes and its corners (enginephys.go)
+		add("radiator", "", nodesMass(bb.Body, append([]int32{bb.Radiator}, bb.RadCore...)), "No coolant: the engine overheats under load")
+		var engine []int32 // the whole engine: mass nodes, block, heads, pan and intake (enginephys.go)
 		for i := range bb.Body.Nodes {
-			if Part(bb.Body.Nodes[i].Part) == PartEngine {
+			if engineComponent(Part(bb.Body.Nodes[i].Part)) {
 				engine = append(engine, int32(i))
 			}
 		}
@@ -303,11 +303,17 @@ func (v *Vehicle) applyRemovals() {
 		}
 	}
 	if rm["radiator"] && bb.Radiator >= 0 {
-		take([]int32{bb.Radiator})
+		take(append([]int32{bb.Radiator}, bb.RadCore...))
 		v.removedPart[PartRadiator] = true
 	}
 	if rm["engine"] {
-		take(bb.Engine)
+		var engine []int32
+		for i := range b.Nodes {
+			if engineComponent(Part(b.Nodes[i].Part)) {
+				engine = append(engine, int32(i))
+			}
+		}
+		take(engine)
 		v.removedPart[PartEngine] = true
 	}
 	if rm["windows"] {
@@ -389,16 +395,9 @@ func (v *Vehicle) removeWheels() {
 // Removed reports whether a component is removed from this vehicle.
 func (v *Vehicle) Removed(key string) bool { return v.Def.removedSet()[key] }
 
-// RemovedNodes lists the nodes taken off by the configuration.
-func (v *Vehicle) RemovedNodes() []int32 {
-	var out []int32
-	for i := range v.Body.Nodes {
-		if v.Body.Nodes[i].Disabled {
-			out = append(out, int32(i))
-		}
-	}
-	return out
-}
+// RemovedNodes lists the nodes taken off by the configuration (not those
+// lost since).
+func (v *Vehicle) RemovedNodes() []int32 { return v.cfgOff }
 
 // sortedRemoved normalises a removal list (sorted, unique, no blanks).
 func sortedRemoved(keys []string) []string {

@@ -16,8 +16,10 @@ type DamageReport struct {
 	Detached [NumParts]bool
 	Wheels   []WheelDamage
 	Engine   float64 // mechanical engine damage 0..1
-	Radiator float64
-	Overall  float64
+	// EngineParts: the state of each engine component (enginephys.go).
+	EngineParts EngineDamage
+	Radiator    float64
+	Overall     float64
 	// Structure: chassis zones, bend, cabin intrusion and their effects.
 	Structure StructureDamage
 }
@@ -70,8 +72,14 @@ func (v *Vehicle) updateDamage(dt float64) {
 	if d.Radiator > 0.2 {
 		v.coolant = math.Max(0, v.coolant-(d.Radiator-0.2)*0.03*dt)
 	}
+	// A blown head gasket pushes combustion gas into the coolant (more heat)
+	// and lets the coolant into the cylinders (it is lost as steam).
+	gasket := d.EngineParts.Gasket
+	if gasket > 0.15 && v.EngineRunning() {
+		v.coolant = math.Max(0, v.coolant-(gasket-0.15)*0.02*dt)
+	}
 	rpmFrac := v.PT.Engine.RPM() / v.Def.Powertrain.Engine.RedlineRPM
-	heat := 4 + 10*v.PT.Engine.Throttle*rpmFrac
+	heat := 4 + 10*v.PT.Engine.Throttle*rpmFrac + 8*gasket*rpmFrac
 	cool := 0.12 * (v.EngineTemp - 20) * (0.1 + 0.9*v.coolant)
 	target := 90.0
 	if v.coolant > 0.5 && v.EngineTemp < target {
@@ -90,7 +98,10 @@ func (v *Vehicle) updateDamage(dt float64) {
 		health = 0 // seized engines stay seized
 	}
 	v.PT.Engine.Health = math.Max(0, health)
-	v.PT.Engine.Misfire = Clamp01((0.75 - health) / 0.75)
+	// Lost compression and air leaking past a cracked intake make it
+	// misfire even while it still pulls.
+	ep := &d.EngineParts
+	v.PT.Engine.Misfire = Clamp01(math.Max((0.75-health)/0.75, math.Max(0.8*ep.Compression, 0.5*ep.Intake)))
 
 	// Wheels.
 	d.Wheels = d.Wheels[:0]
@@ -105,6 +116,9 @@ func (v *Vehicle) updateDamage(dt float64) {
 	// Overall: weighted mix of structure, engine and wheels.
 	sum, wsum := 0.0, 0.0
 	for p := Part(0); p < NumParts; p++ {
+		if engineComponent(p) && p != PartEngine {
+			continue // the engine counts once (its components are in EngineParts)
+		}
 		wt := 1.0
 		switch p {
 		case PartFrame:

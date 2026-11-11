@@ -57,6 +57,14 @@ type Cylinder struct {
 	Kind   PropKind
 }
 
+// Bridge is a road bridge: its road (index into Roads) and the centre line
+// of its surface from one approach ramp's foot to the other's.
+type Bridge struct {
+	Road  int
+	Path  []Vec3
+	Width float64
+}
+
 // Spawn is a named spawn point.
 type Spawn struct {
 	Name string
@@ -72,6 +80,11 @@ type Environment struct {
 	Cylinders []Cylinder
 	Spawns    []Spawn
 	Roads     []Road
+	// Bridges are the road bridges over rivers (builder.go).
+	Bridges []Bridge
+	// Rail is a railway line's centre (rail-top height), every few metres;
+	// nil on maps without one (builder.go: railway).
+	Rail []Vec3
 	// Places are named points and paths used by gameplay (missions):
 	// e.g. a course's gates in order. Z is the drivable surface height.
 	Places map[string][]Vec3
@@ -392,7 +405,11 @@ func (e *Environment) PropsJSON() []byte {
 		// Markings: flat painted strips, 8 numbers each:
 		// ax, ay, az, bx, by, bz, width, colour (0 white, 1 yellow, 2 red, 3 blue).
 		Markings []float32 `json:"markings"`
+		Rail     []float32 `json:"rail,omitempty"` // the railway's centre line (x, y, z per point)
 	}{Name: e.Name, Description: e.Description, Achievements: e.Achievements}
+	for _, p := range e.Rail {
+		out.Rail = append(out.Rail, float32(p.X), float32(p.Y), float32(p.Z))
+	}
 	for _, m := range e.Net().Markings() {
 		out.Markings = append(out.Markings, float32(m.A.X), float32(m.A.Y), float32(m.A.Z), float32(m.B.X), float32(m.B.Y), float32(m.B.Z), float32(m.Width), float32(m.Color))
 	}

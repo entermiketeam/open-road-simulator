@@ -83,6 +83,7 @@ type Marker struct {
 	Radius float64 `json:"radius"`
 	Alpha  float64 `json:"alpha"`          // visibility 0..1
 	Next   bool    `json:"next,omitempty"` // the current objective
+	Yaw    float64 `json:"yaw,omitempty"`  // arches: the way through (rad)
 }
 
 // Ghost is the pace car of the Ghost Ride.

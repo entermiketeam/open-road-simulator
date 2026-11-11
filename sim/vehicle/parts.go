@@ -52,6 +52,10 @@ const (
 	PartSeatR
 	PartSeatRear
 	PartConsole
+	// Engine components (enginephys.go): PartEngine is the block.
+	PartCylinderHead
+	PartOilPan
+	PartIntake
 	NumParts
 )
 
@@ -65,7 +69,18 @@ var partNames = [NumParts]string{
 	"chassis_front", "chassis_rear", "tipper",
 	"liner_fl", "liner_fr", "liner_rl", "liner_rr",
 	"dashboard", "steering_column", "seat_l", "seat_r", "seat_rear", "console",
+	"cylinder_head", "oil_pan", "intake_manifold",
 }
+
+// engineComponent reports whether p is one of the engine's own physical
+// components (block, head, oil pan, intake). They carry their own masses.
+func engineComponent(p Part) bool {
+	return p == PartEngine || p == PartCylinderHead || p == PartOilPan || p == PartIntake
+}
+
+// engineBayPart reports whether p belongs to the engine or its cooling: nodes
+// that bolt-on parts and the cabin must not be mounted to.
+func engineBayPart(p Part) bool { return engineComponent(p) || p == PartRadiator }
 
 func (p Part) String() string { return partNames[p] }
 

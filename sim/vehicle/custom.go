@@ -124,8 +124,20 @@ func customSlots(d *Def) ([]KXSlot, []KXRule) {
 				continue
 			}
 			engines = append(engines, opt("swap_"+src, "Swap: "+s.Powertrain.Engine.Name, "The "+s.Name+"'s engine, with its weight.", func(b *kxBuild) {
+				// The swap shop also fits a final drive matched to the new
+				// engine: the car reaches the same speed at the new engine's
+				// peak-power rpm as at the old one's. Without it a slower-
+				// revving or less torquey engine sat on gearing chosen for the
+				// factory one, and the car felt far worse than it should.
+				_, oldPeak := b.d.Powertrain.Engine.PeakPower()
 				b.d.Powertrain.Engine = s.Powertrain.Engine
 				b.d.Powertrain.Engine.Torque = append([]pt.CurvePoint(nil), s.Powertrain.Engine.Torque...)
+				if _, newPeak := b.d.Powertrain.Engine.PeakPower(); oldPeak > 0 && newPeak > 0 {
+					b.d.Powertrain.FinalDrive *= Clamp(newPeak/oldPeak, 0.7, 1.5)
+				}
+				if t := maxTorque(b.d.Powertrain.Engine) * 1.3; b.d.Powertrain.ClutchTorque < t {
+					b.d.Powertrain.ClutchTorque = t // a clutch that holds the new engine
+				}
 				b.d.Mass += s.EngineMass - b.d.EngineMass
 				b.d.EngineMass = s.EngineMass
 			}))
@@ -443,4 +455,12 @@ var dashNames = map[string]string{
 	"vintage": "1980s wood-trim dash", "sport": "Sport dash", "offroad": "Off-road dash", "work": "Work-truck dash",
 	"city": "Compact-car dash", "estate": "Family dash", "kx80": "1990 binnacle dash", "kx00": "2000s screen dash",
 	"commercial": "Van dash", "cabover": "Cab-over dash", "hauler": "Long-haul dash", "tipper": "Work-truck dash", "fire": "Fire-service dash",
+}
+
+func maxTorque(e pt.EngineSpec) float64 {
+	m := 0.0
+	for _, c := range e.Torque {
+		m = max(m, c.Torque)
+	}
+	return m
 }

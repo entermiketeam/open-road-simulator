@@ -114,6 +114,8 @@ type Vehicle struct {
 	noEngine, noSteer, noRadiator bool
 	rough, noSeats                bool
 	NoExhaust                     bool // exhaust removed: renderers play it louder
+	nitro                         nitroState
+	cfgOff                        []int32 // nodes removed by the configuration
 }
 
 // New builds a vehicle from a definition at pos (ground level) and yaw.
@@ -122,6 +124,11 @@ func New(def *Def, pos Vec3, yaw float64) *Vehicle {
 	v.build = buildFor(def)
 	v.Body = v.build.Body
 	v.applyRemovals()
+	for i := range v.Body.Nodes {
+		if v.Body.Nodes[i].Disabled {
+			v.cfgOff = append(v.cfgOff, int32(i))
+		}
+	}
 	v.Frame = softbody.NewFrame(v.Body, v.build.RefNodes)
 	v.restCOM = v.Body.CenterOfMass() // body is still in rest pose here
 	v.PT = pt.New(&def.Powertrain)    // starts in neutral
@@ -212,6 +219,9 @@ func (v *Vehicle) setupWheels() {
 			}
 			tireDefl := w.staticLoad / ad.Tire.VerticalK
 			hub := V(x, ss*ad.HalfTrack, ad.Radius-tireDefl)
+			if ad.Single { // both halves of a centre wheel on the centreline
+				hub.Y = 0
+			}
 			w.mountLocal = hub.Add(V(0, 0, ad.Travel-designS))
 			w.S = w.staticS
 			v.Wheels = append(v.Wheels, w)
@@ -359,7 +369,9 @@ func (v *Vehicle) Substep(dt float64, e *env.Environment, g Vec3) {
 	if v.rough { // no air intake
 		v.PT.Engine.Misfire = math.Max(v.PT.Engine.Misfire, 0.25)
 	}
+	v.nitroStep(dt, off) // nitro adds engine torque for this step (nitro.go)
 	v.PT.Step(dt, v.ptWheels, in)
+	v.PT.Engine.Boost = 0
 	if !off {
 		v.burnFuel(dt)
 	} else {
@@ -397,10 +409,25 @@ func (v *Vehicle) updateControls(dt float64) {
 	if v.Assists.SteerAssist {
 		target *= 1 / (1 + speed*speed/900) // ~50% lock at 30 m/s
 		// Vehicles that roll over easily also cap the steering angle at the
-		// lock that would ask for more than AssistLatG of cornering.
+		// lock that would ask for more than AssistLatG of cornering. The
+		// tyres need their slip angle on top of the geometric angle to make
+		// that grip, so it is added (without it the cap left a three-wheeler
+		// barely turning at town speeds).
 		if g := def.AssistLatG; g > 0 && speed > 2 {
-			lim := math.Atan(g*9.81*def.Shape.Wheelbase/(speed*speed)) / def.MaxSteer
+			slip := 0.6 * def.Front.Tire.PeakSlipAngle / (1 + speed*speed/100) // most needed at town speeds
+			lim := (math.Atan(g*9.81*def.Shape.Wheelbase/(speed*speed)) + slip) / def.MaxSteer
 			target = Clamp(target, -lim, lim)
+			// Roll-over mitigation: the geometric cap can't know how far
+			// the tail steps out, so the cornering actually measured is
+			// fed back too, and the lock eased off past the limit.
+			if latA := speed * v.Frame.W.Z; math.Abs(latA) > g*9.81 && latA*target > 0 {
+				target *= Clamp(g*9.81/math.Abs(latA), 0.25, 1)
+			}
+			// ... and so is the lean: past 6° of roll towards the outside of
+			// the turn, the lock comes off further.
+			if roll := math.Asin(Clamp(v.Frame.Dir(V(0, 1, 0)).Z, -1, 1)); roll*target > 0 && math.Abs(roll) > 0.1 {
+				target *= Clamp(1-(math.Abs(roll)-0.1)/0.15, 0.1, 1)
+			}
 		}
 	}
 	v.steer = MoveTowards(v.steer, target, def.SteerSpeed/def.MaxSteer*dt)

@@ -24,12 +24,18 @@ import (
 	"time"
 
 	"openroad/sim/achievements"
+	"openroad/sim/aircraft"
+	"openroad/sim/campaign"
+	"openroad/sim/career"
+	"openroad/sim/challenges"
 	"openroad/sim/env"
 	"openroad/sim/forest"
+	"openroad/sim/jobs"
 	. "openroad/sim/mathx"
 	"openroad/sim/missions"
 	"openroad/sim/progress"
 	"openroad/sim/ragdoll"
+	"openroad/sim/tasks"
 	"openroad/sim/traffic"
 	"openroad/sim/vehicle"
 	"openroad/sim/world"
@@ -52,7 +58,17 @@ type server struct {
 	newAch      []map[string]any // unlocked since the last frame (shown once)
 	prog        *progress.Store
 	missions    *missions.Manager
-	missionT    float64 // sim time of the last mission update
+	campaign    *campaign.Manager // the story mode (campaign.go)
+	campT       float64           // sim time of the last campaign update
+	tasks       *tasks.Manager    // the task board (tasks.go)
+	challenges  *challenges.Manager
+	challT      float64         // sim time of the last challenge update
+	jobs        *jobs.Manager   // the Missions board (jobs.go)
+	jobT        float64         // sim time of the last board update
+	career      *career.Tracker // driving record and achievements
+	taskT       float64         // sim time of the last task / career update
+	pumped      float64         // litres pumped at a station this frame
+	missionT    float64         // sim time of the last mission update
 	missionEv   []missions.Event
 	dev         bool
 	forest      *forest.Mode   // Forest of the Forgotten (nil on other maps)
@@ -67,6 +83,13 @@ type server struct {
 	fuelWarned  bool
 	walkT       float64
 	forestT     float64
+	plane       *aircraft.Plane   // the flyable aircraft (plane.go), nil until called up
+	flying      bool              // the player is in the plane's cockpit
+	planeT      float64           // sim time of the last plane step
+	frameN      int               // frames served (rigid vehicles' full refresh)
+	planeFlown  bool              // airborne since the last landing (Aviator)
+	air         *aircraft.Traffic // the map's air traffic (aircraft/traffic.go)
+	airT        float64
 }
 
 func main() {
@@ -82,8 +105,7 @@ func main() {
 	if *profile != "" {
 		achPath, progPath = filepath.Join(*profile, "achievements.json"), filepath.Join(*profile, "progress.json")
 	}
-	s := &server{timeScale: 1, ach: achievements.Open(achPath), prog: progress.Open(progPath), dev: *dev, trafficSet: traffic.DefaultSettings(), fuelScale: 6}
-	s.missions = missions.New(s.prog, s.ach)
+	s := newServer(achPath, progPath, *dev)
 	if err := s.loadMap(*mapName, *car); err != nil {
 		log.Fatal(err)
 	}
@@ -101,6 +123,7 @@ func main() {
 	mux.HandleFunc("/api/custom", handleCustom)
 	mux.HandleFunc("/api/parts", handleParts)
 	mux.HandleFunc("/api/kx/specs", handleKXSpecs)
+	mux.HandleFunc("/api/aircraft", handleAircraft)
 
 	url := "http://" + *addr
 	fmt.Printf("Open Road Simulator running at %s  (Ctrl+C to quit)\n", url)
@@ -111,6 +134,19 @@ func main() {
 		}()
 	}
 	log.Fatal(http.ListenAndServe(*addr, mux))
+}
+
+// newServer builds the game's server with its saves at the given paths
+// (no map loaded yet).
+func newServer(achPath, progPath string, dev bool) *server {
+	s := &server{timeScale: 1, ach: achievements.Open(achPath), prog: progress.Open(progPath), dev: dev, trafficSet: traffic.DefaultSettings(), fuelScale: 6}
+	s.missions = missions.New(s.prog, s.ach)
+	s.campaign = campaign.New(s.prog, s.ach)
+	s.tasks = tasks.New(s.prog)
+	s.challenges = challenges.New(s.prog)
+	s.jobs = jobs.New(s.prog, s.ach)
+	s.career = career.New(s.prog, s.ach, env.MapNames)
+	return s
 }
 
 func openBrowser(url string) {
@@ -163,9 +199,13 @@ func (s *server) loadMap(name, car string) error {
 		w.SetHour(1.5)
 		car = "suv"
 	}
+	car = s.freeDef(car)
 	id, err := w.Spawn(car, "")
 	if err != nil {
 		return err
+	}
+	if s.campaign != nil && s.campaign.Active() >= 0 && s.mapName != "" {
+		s.campaign.Abort("You left the mission area.")
 	}
 	if s.traffic != nil {
 		s.traffic.Clear()
@@ -177,8 +217,13 @@ func (s *server) loadMap(name, car string) error {
 		s.traffic.Apply(s.trafficSet)
 	}
 	s.mapVersion++
-	s.missionT = 0
+	s.missionT, s.campT, s.taskT, s.challT, s.jobT = 0, 0, 0, 0, 0
 	s.walker, s.forest, s.ridgeback = nil, nil, 0
+	s.plane, s.flying, s.planeFlown = nil, false, false
+	s.air, s.airT = nil, 0
+	if name != forest.MapName && name != "proving_ground" { // no traffic over the test track or the haunted forest
+		s.air = aircraft.NewTraffic(time.Now().UnixNano())
+	}
 	if name == forest.MapName {
 		s.forest = forest.New(w, s.prog, time.Now().UnixNano())
 		s.ridgeback = id
@@ -187,6 +232,8 @@ func (s *server) loadMap(name, car string) error {
 }
 
 func (s *server) handleCatalog(rw http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	var vs []vehicle.Info
 	for _, id := range vehicle.IDs() {
 		d, _ := vehicle.Lookup(id)
@@ -211,7 +258,7 @@ func (s *server) handleCatalog(rw http.ResponseWriter, _ *http.Request) {
 	}
 	writeJSON(rw, map[string]any{"vehicles": vs, "trailers": trailers, "maps": maps, "surfaces": ss, "parts": vehicle.PartNames(),
 		"dummy": ragdoll.Segments, "achievements": achievements.All, "maxDummies": world.MaxDummies,
-		"defaultStrength": world.DefaultStrength})
+		"defaultStrength": world.DefaultStrength, "locked": s.lockedVehicles(), "lockHints": lockHints(), "campaign": campaign.Missions})
 }
 
 // handleKX describes the Kestrel KX generations for the showroom and the
@@ -370,13 +417,20 @@ func (s *server) handleTopology(rw http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		h := wh.RestHub()
+		if wh.Def.Single { // a centre wheel: one wheel, both halves' width
+			if wh.Side == 1 {
+				continue
+			}
+			wheels = append(wheels, [5]float64{h.X, h.Y, h.Z, wh.Def.Radius, 2 * wh.Def.Width})
+			continue
+		}
 		wheels = append(wheels, [5]float64{h.X, h.Y, h.Z, wh.Def.Radius, wh.Def.Width})
 	}
 	writeJSON(rw, map[string]any{
 		"struts": tipStruts(v), "buttonReach": buttonReach,
 		"wheels": wheels, "nodePart": nodePart, "bolt": string(bolt), "removed": v.RemovedNodes(), "hidden": hiddenTris(v),
 		"def": d.ID, "name": d.Name, "nodes": len(v.Body.Nodes), "tris": tris, "mats": mats, "triPart": triPart,
-		"color": d.Color, "eye": eye, "hood": hood, "rest": rest,
+		"color": d.Color, "eye": eye, "hood": hood, "rest": rest, "rust": d.HasExtra("rust"),
 		"anchors": b.Anchors, "decor": b.Decor, "interior": d.Look.Cabin,
 		"rim": d.Look.RimColor, "spokes": d.Look.Spokes,
 		"length": sh.Wheelbase + sh.FrontOverhang + sh.RearOverhang,
@@ -412,8 +466,10 @@ type frameRequest struct {
 		Run  bool
 		Yaw  float64
 	} `json:"walk"`
-	Repair bool `json:"repair"` // repair key held
-	Refuel bool `json:"refuel"` // refuel key held
+	Fly    *flyInput `json:"fly"`    // flying the plane (plane.go)
+	Need   []int32   `json:"need"`   // rigid vehicles whose shape the client lacks: send them in full
+	Repair bool      `json:"repair"` // repair key held
+	Refuel bool      `json:"refuel"` // refuel key held
 }
 
 type wheelState struct {
@@ -422,6 +478,9 @@ type wheelState struct {
 	R   float32    `json:"r"`
 	W   float32    `json:"w"`
 	Off bool       `json:"off,omitempty"`
+	// Hide: the second half of a centre wheel (AxleDef.Single); the first
+	// half is sent with the whole wheel's width and drawn as the wheel.
+	Hide bool `json:"hide,omitempty"`
 }
 
 type vehicleState struct {
@@ -440,7 +499,18 @@ type vehicleState struct {
 	High    bool         `json:"high,omitempty"`  // high beams
 	Tip     *tipState    `json:"tip,omitempty"`   // dump truck tipping body
 	Smoke   *smokeState  `json:"smoke,omitempty"` // engine smoke from real damage
+	Nitro   bool         `json:"nitro,omitempty"` // nitro burning right now (exhaust flames)
+	// Pose is the body frame (centre x, y, z, rotation w, x, y, z). A rigid
+	// vehicle (gliding distant traffic, or parked and asleep) keeps its
+	// shape: its nodes and skin are left out and the client places the
+	// shape it already has (refreshed in full every rigidRefresh frames).
+	Pose  [7]float32 `json:"pose"`
+	Rigid bool       `json:"rigid,omitempty"`
 }
+
+// rigidRefresh: a rigid vehicle's full shape is still sent every this many
+// frames (so a client that has just joined, or reloaded the map, gets it).
+const rigidRefresh = 30
 
 // smokeState: where an engine smokes from, how much (0..1) and what kind
 // (steam, oil, black).
@@ -510,6 +580,8 @@ func (s *server) handleFrame(rw http.ResponseWriter, r *http.Request) {
 		if wk := req.Walk; wk != nil {
 			s.walker.Step(w.Env, s.footprints(), Clamp(wk.F, -1, 1), Clamp(wk.S, -1, 1), wk.Run, wk.Yaw, dt)
 		}
+	} else if s.flying { // the car waits with the handbrake on
+		w.With(s.player, func(v *vehicle.Vehicle) { v.Input = vehicle.Input{Handbrake: 1} })
 	} else {
 		w.With(s.player, func(v *vehicle.Vehicle) {
 			v.Input = vehicle.Input{
@@ -540,15 +612,26 @@ func (s *server) handleFrame(rw http.ResponseWriter, r *http.Request) {
 		}
 	}
 	inReach := w.TrailerInReach(s.player) != 0
+	night := world.IsNight(w.Hour()) // read before w.With: the world lock is not re-entrant
 	var vs []vehicleState
+	s.frameN++
+	need := map[int32]bool{}
+	for _, id := range req.Need {
+		need[id] = true
+	}
 	for _, id := range w.IDs() {
 		asleep := w.VehicleAsleep(id)
+		rigid := id != s.player && (asleep || w.VehicleKinematic(id)) && (s.frameN+int(id))%rigidRefresh != 0 && !need[id]
 		w.With(id, func(v *vehicle.Vehicle) {
 			st := vehicleState{ID: id, Def: v.Def.ID, Nodes: make([]float32, 0, len(v.Body.Nodes)*3), Asleep: asleep, Towing: towing[id]}
 			if c := s.traffic.IsTraffic(id); c != nil {
-				v.Lights.Head = world.IsNight(w.Hour()) // traffic drives with dipped lights after dark
+				v.Lights.Head = night // traffic drives with dipped lights after dark
 			}
 			st.Head, st.High = v.Lights.Head, v.Lights.High
+			st.Pose = [7]float32{float32(v.Frame.C.X), float32(v.Frame.C.Y), float32(v.Frame.C.Z),
+				float32(v.Frame.Q.W), float32(v.Frame.Q.X), float32(v.Frame.Q.Y), float32(v.Frame.Q.Z)}
+			st.Rigid = rigid
+			_, _, st.Nitro = v.Nitro()
 			if p, k, kind := v.EngineSmoke(); k > 0 {
 				st.Smoke = &smokeState{P: f3(p), K: float32(k), Kind: kind}
 			}
@@ -565,6 +648,9 @@ func (s *server) handleFrame(rw http.ResponseWriter, r *http.Request) {
 				}
 			}
 			for i := range v.Body.Nodes {
+				if rigid {
+					break // the client already has the shape
+				}
 				p := v.Body.Nodes[i].Pos
 				st.Nodes = append(st.Nodes, float32(p.X), float32(p.Y), float32(p.Z))
 			}
@@ -574,19 +660,26 @@ func (s *server) handleFrame(rw http.ResponseWriter, r *http.Request) {
 				}
 			}
 			st.Steer = float32(v.Telemetry().SteerAngle)
-			vis := make([]byte, len(v.Body.Tris))
-			for i := range v.Body.Tris {
-				vis[i] = '0'
-				if v.Body.TriVisible(&v.Body.Tris[i]) {
-					vis[i] = '1'
+			if !rigid {
+				vis := make([]byte, len(v.Body.Tris))
+				for i := range v.Body.Tris {
+					vis[i] = '0'
+					if v.Body.TriVisible(&v.Body.Tris[i]) {
+						vis[i] = '1'
+					}
 				}
+				st.Vis = string(vis)
 			}
-			st.Vis = string(vis)
 			for _, wh := range v.Wheels {
-				st.Wheels = append(st.Wheels, wheelState{
+				ws := wheelState{
 					P: f3(wh.HubPos), Q: f4(wh.Rot.Mul(QuatFromAxisAngle(V(0, 1, 0), wh.Angle))),
 					R: float32(wh.Def.Radius), W: float32(wh.Def.Width), Off: wh.Detached,
-				})
+				}
+				if wh.Def.Single { // one centre wheel: draw the first half as the whole wheel
+					ws.W *= 2
+					ws.Hide = wh.Side == 1
+				}
+				st.Wheels = append(st.Wheels, ws)
 			}
 			vs = append(vs, st)
 			if id == s.player {
@@ -600,8 +693,7 @@ func (s *server) handleFrame(rw http.ResponseWriter, r *http.Request) {
 					v.BoundaryHit = false
 					if w.Env.Achievements {
 						if first, _ := s.ach.Unlock(achievements.EndOfWorld.ID); first {
-							s.newAch = append(s.newAch, map[string]any{"id": achievements.EndOfWorld.ID,
-								"name": achievements.EndOfWorld.Name, "description": achievements.EndOfWorld.Description})
+							s.newAch = append(s.newAch, achievementJSON(achievements.EndOfWorld))
 						}
 					}
 				}
@@ -639,6 +731,8 @@ func (s *server) handleFrame(rw http.ResponseWriter, r *http.Request) {
 	if g := w.CurrentGrab(); g != nil {
 		resp["grab"] = g
 	}
+	s.stepPlane(w, req.Fly, resp)
+	s.stepAir(w, resp)
 	if s.walker != nil { // on foot (any map)
 		of := map[string]any{"pos": f3(s.walker.Pos), "yaw": s.walker.Yaw, "eye": forest.EyeHeight}
 		if id, ok := s.reachableCar(); ok {
@@ -647,6 +741,10 @@ func (s *server) handleFrame(rw http.ResponseWriter, r *http.Request) {
 		resp["onfoot"] = of
 	}
 	s.updateMissions(w, resp)
+	s.updateCampaign(w, resp)
+	s.updateChallenges(w, resp)
+	s.updateJobs(w, resp)
+	s.updateTasks(w, resp)
 	s.forestJSON(w, resp)
 	resp["achievements"] = s.ach.List()
 	resp["mapAchievements"] = w.Env.Achievements
@@ -668,13 +766,15 @@ func (s *server) updateMissions(w *world.World, resp map[string]any) {
 	}
 	hour := w.Hour()
 	var p *missions.Player
-	w.With(s.player, func(v *vehicle.Vehicle) { p = missions.PlayerOf(v) })
+	if s.campaign.Active() < 0 { // secret missions rest while a campaign mission runs
+		w.With(s.player, func(v *vehicle.Vehicle) { p = missions.PlayerOf(v) })
+	}
 	view, events := s.missions.Update(missions.Ctx{Env: w.Env, Map: s.mapName, Night: world.IsNight(hour), Dt: dt, Player: p})
 	for _, e := range events {
 		switch e.Kind {
 		case "achievement":
 			if d, ok := achievements.Lookup(e.ID); ok {
-				s.newAch = append(s.newAch, map[string]any{"id": d.ID, "name": d.Name, "description": d.Description})
+				s.newAch = append(s.newAch, achievementJSON(d))
 			}
 			continue
 		case "reward":
@@ -689,7 +789,8 @@ func (s *server) updateMissions(w *world.World, resp map[string]any) {
 	resp["night"] = world.IsNight(hour)
 	resp["mission"] = view
 	if len(s.missionEv) > 0 {
-		resp["missionEvents"] = s.missionEv
+		prev, _ := resp["missionEvents"].([]missions.Event)
+		resp["missionEvents"] = append(prev, s.missionEv...)
 		s.missionEv = nil
 	}
 	resp["secrets"] = s.missions.Catalog()
@@ -699,6 +800,7 @@ func (s *server) updateMissions(w *world.World, resp map[string]any) {
 
 func telemetryJSON(v *vehicle.Vehicle) map[string]any {
 	t := v.Telemetry()
+	nitroOn, nitroCharge, _ := v.Nitro()
 	var wheels []map[string]any
 	surfaces := make([]string, 0, len(v.Wheels))
 	maxSlip, contact := 0.0, 0
@@ -712,8 +814,13 @@ func telemetryJSON(v *vehicle.Vehicle) map[string]any {
 			surfaces = append(surfaces, env.Surfaces[wh.Surface].Name)
 		}
 	}
+	var engineParts any // per-component engine damage (nil: no combustion engine)
+	if v.HasEngineParts() {
+		engineParts = v.Damage.EngineParts
+	}
 	return map[string]any{
-		"pos": f3(t.Pos), "rot": f4(t.Rot), "speed": t.Speed, "rpm": t.RPM, "redline": t.RedlineRPM,
+		"engineParts": engineParts,
+		"pos":         f3(t.Pos), "rot": f4(t.Rot), "speed": t.Speed, "rpm": t.RPM, "redline": t.RedlineRPM,
 		"gear": t.Gear, "automatic": t.Automatic, "throttle": t.Throttle, "brake": t.Brake, "clutch": t.Clutch,
 		"engineHealth": t.EngineHealth, "engineTemp": t.EngineTemp, "coolant": t.Coolant,
 		"damage": t.Damage, "latG": t.LatG, "longG": t.LongG, "abs": t.ABSActive, "tcs": t.TCSActive,
@@ -722,6 +829,7 @@ func telemetryJSON(v *vehicle.Vehicle) map[string]any {
 		"odometer": t.Odometer, "parts": v.Damage.Parts, "wheels": wheels, "detached": detachedParts(v),
 		"slip": maxSlip, "contact": contact, "surfaces": surfaces, "ignition": !v.KeyOff, "noExhaust": v.NoExhaust,
 		"fuel": v.Fuel, "tank": v.Def.Tank(), "fuelRate": v.FuelRate, "diesel": v.Def.Diesel(),
+		"nitro": nitroCharge, "nitroOn": nitroOn,
 		"options": map[string]bool{
 			"abs": v.Assists.ABS, "tcs": v.Assists.TCS, "steer_assist": v.Assists.SteerAssist, "esc": v.Assists.ESC,
 			"arcade_reverse": v.Assists.ArcadeReverse, "automatic": v.PT.Automatic,
@@ -733,6 +841,9 @@ func telemetryJSON(v *vehicle.Vehicle) map[string]any {
 // command executes a menu/key command. Called with s.mu held.
 func (s *server) command(cmd, arg string, val float64) {
 	w := s.w
+	if s.planeCommand(cmd) {
+		return
+	}
 	if s.walker != nil && s.forest == nil {
 		switch cmd {
 		case "recover", "respawn", "park", "trailer", "hitch", "ignition", "seat_dummy", "teleport", "shift_up", "shift_down", "option":
@@ -744,17 +855,25 @@ func (s *server) command(cmd, arg string, val float64) {
 	case "shift_up":
 		w.With(s.player, func(v *vehicle.Vehicle) { v.ShiftUp() })
 	case "shift_down":
-		w.With(s.player, func(v *vehicle.Vehicle) { v.ShiftDown() })
+		w.With(s.player, func(v *vehicle.Vehicle) {
+			n := v.PT.Refused
+			v.ShiftDown()
+			if v.PT.Refused > n {
+				s.say("Too fast for a lower gear: it would over-rev the engine")
+			}
+		})
 	case "enter_exit":
 		s.enterExit()
+	case "plane": // P: the plane, on this map's runway
+		s.takePlane()
 	case "recover":
-		if s.blockedInForest("recover") {
+		if s.blockedInForest("recover") || s.blockedByCampaign() {
 			return
 		}
 		w.Reset(s.player, false)
 		s.say("Vehicle repaired and set upright")
 	case "respawn":
-		if s.blockedInForest("respawn") {
+		if s.blockedInForest("respawn") || s.blockedByCampaign() {
 			return
 		}
 		w.Reset(s.player, true)
@@ -811,6 +930,9 @@ func (s *server) command(cmd, arg string, val float64) {
 		if !ok {
 			return
 		}
+		if s.lockedNotice(arg) {
+			return
+		}
 		if d, err := vehicle.Lookup(arg); err == nil && d.Category == vehicle.CategoryTrailer {
 			s.say("A trailer can't be driven: spawn it from the vehicle menu and tow it with a truck")
 			return
@@ -829,7 +951,7 @@ func (s *server) command(cmd, arg string, val float64) {
 		s.player = id
 		w.With(id, func(v *vehicle.Vehicle) { s.say("Driving " + v.Def.Name) })
 	case "park":
-		if s.blockedInForest("park") {
+		if s.blockedInForest("park") || s.lockedNotice(arg) {
 			return
 		}
 		pos, yaw, ok := s.playerPose()
@@ -931,7 +1053,7 @@ func (s *server) command(cmd, arg string, val float64) {
 			return
 		}
 		def := "sedan"
-		w.With(s.player, func(v *vehicle.Vehicle) { def = v.Def.ID })
+		w.With(s.player, func(v *vehicle.Vehicle) { def = s.freeDef(v.Def.ID) })
 		if id, err := w.SpawnAt(def, V(x, y, 0), yaw); err == nil {
 			w.Remove(s.player)
 			s.player = id
@@ -942,6 +1064,30 @@ func (s *server) command(cmd, arg string, val float64) {
 		}
 	case "abort_mission":
 		s.missions.Abort("Mission abandoned.")
+		s.campaign.Abort("Mission abandoned.")
+		s.jobs.Abort("Mission abandoned.")
+	case "challenge_start": // the Challenges page: play challenge val
+		s.startChallenge(int(val))
+	case "challenge_abort":
+		s.challenges.Abort("Challenge abandoned.")
+	case "job_start": // the Missions page: play mission val
+		s.startJob(int(val))
+	case "job_abort":
+		s.jobs.Abort("Mission abandoned.")
+	case "task_start": // the Tasks page: start task arg on this map
+		if s.campaign.Active() >= 0 || s.challenges.Active() >= 0 || s.jobs.Active() >= 0 {
+			s.say("Finish or abandon the running mission or challenge first")
+			return
+		}
+		if err := s.tasks.Start(w.Env, s.mapName, arg, s.taskPlayer(w)); err != nil {
+			s.say(err.Error())
+		}
+	case "task_abort":
+		s.tasks.Abort("Task abandoned.")
+	case "campaign_start": // the campaign screen: play mission val (0-based)
+		s.startCampaign(int(val))
+	case "campaign_abort":
+		s.campaign.Abort("Mission abandoned.")
 	case "tipper": // a dump truck's control buttons (arg raise | lower, val = truck id), pressed on foot
 		s.pressTipper(int32(val), arg == "raise")
 	case "lights": // L: headlights (arg head | high | on | off)
@@ -951,6 +1097,24 @@ func (s *server) command(cmd, arg string, val float64) {
 		w.With(s.player, func(v *vehicle.Vehicle) {
 			if !v.SetLights(arg) {
 				s.say("No battery: the lights are dead")
+			}
+		})
+	case "nitro": // Ё (Backquote): nitro on / off
+		if s.walker != nil {
+			return
+		}
+		w.With(s.player, func(v *vehicle.Vehicle) {
+			switch {
+			case v.Def.Powertrain.Engine.Electric:
+				s.say("No nitro on an electric motor")
+			case v.ToggleNitro():
+				s.say("Nitro ON (floor it)")
+			default:
+				if _, c, _ := v.Nitro(); c <= 0.02 {
+					s.say("Nitro bottle empty: it refills while switched off")
+				} else {
+					s.say("Nitro off")
+				}
 			}
 		})
 	case "ignition": // I: the driver's ignition switch
@@ -981,9 +1145,9 @@ func (s *server) command(cmd, arg string, val float64) {
 		if s.blockedInForest("teleport") {
 			return
 		}
-		sp := w.Env.SpawnByName(arg)
+		sp := w.Env.SafeSpawn(w.Env.SpawnByName(arg))
 		def := "sedan"
-		w.With(s.player, func(v *vehicle.Vehicle) { def = v.Def.ID })
+		w.With(s.player, func(v *vehicle.Vehicle) { def = s.freeDef(v.Def.ID) })
 		if id, err := w.SpawnAt(def, sp.Pos, sp.Yaw); err == nil {
 			w.Remove(s.player)
 			s.player = id
@@ -1020,7 +1184,14 @@ func writeJSON(rw http.ResponseWriter, v any) {
 // detachedParts lists parts that have physically come off the vehicle.
 func detachedParts(v *vehicle.Vehicle) []string {
 	count, gone := map[int]int{}, map[int]int{}
-	for _, n := range v.Body.Nodes {
+	removed := map[int32]bool{} // taken off by the configuration: not lost
+	for _, i := range v.RemovedNodes() {
+		removed[i] = true
+	}
+	for i, n := range v.Body.Nodes {
+		if removed[int32(i)] {
+			continue
+		}
 		count[n.Part]++
 		if n.Disabled {
 			gone[n.Part]++
@@ -1129,10 +1300,21 @@ func (s *server) pressTipper(id int32, raise bool) {
 // enterExit climbs out of the current vehicle, or into the one in reach.
 func (s *server) enterExit() {
 	w := s.w
+	if s.boardPlane() {
+		return
+	}
 	if s.walker != nil {
 		id, ok := s.reachableCar()
 		if !ok {
 			s.say("Walk up to a vehicle's door to get in")
+			return
+		}
+		locked := false
+		w.With(id, func(v *vehicle.Vehicle) { locked = vehicle.LockedFor(v.Def.ID, s.prog.Has) })
+		if locked && id != s.campaign.Vehicle() && id != s.jobs.Vehicle() {
+			var hint string
+			w.With(id, func(v *vehicle.Vehicle) { hint = v.Def.Name + " isn't yours yet: " + vehicle.LockHint(v.Def.ID) })
+			s.say("🔒 The " + hint)
 			return
 		}
 		if s.traffic.Release(id) { // you took a traffic car: its driver is gone
@@ -1361,7 +1543,7 @@ func (s *server) updateFuel(w *world.World, refuel bool, resp map[string]any) {
 		if d < env.FuelReach {
 			info["atPump"] = true
 			if refuel && speed < 0.5 && fuel < tank {
-				w.With(s.player, func(v *vehicle.Vehicle) { v.Refuel(1.5 * dt) }) // 1.5 L/s
+				w.With(s.player, func(v *vehicle.Vehicle) { s.pumped += v.Refuel(1.5 * dt) }) // 1.5 L/s
 				info["filling"] = true
 			}
 		}

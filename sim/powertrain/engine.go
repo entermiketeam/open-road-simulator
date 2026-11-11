@@ -82,6 +82,7 @@ type Engine struct {
 	Throttle float64 // effective throttle after idle control/limiter
 	Torque   float64 // last net output torque
 	Health   float64 // 1 = perfect, 0 = dead (set by damage system)
+	Boost    float64 // extra torque while nitro burns: 0.6 = 60 % more (set by the vehicle each step)
 	Misfire  float64 // 0..1 probability-ish roughness from damage
 	limiter  float64 // limiter cut timer
 	phase    float64 // misfire phase accumulator
@@ -119,7 +120,7 @@ func (e *Engine) step(dt, request float64) {
 	}
 	e.Throttle = MoveTowards(e.Throttle, target, s.ThrottleSpeed*dt)
 
-	full := s.TorqueAt(rpm) * math.Max(e.Health, 0)
+	full := s.TorqueAt(rpm) * math.Max(e.Health, 0) * (1 + math.Max(e.Boost, 0))
 	fric := s.FrictionAt(rpm)
 	if s.Electric {
 		fric = s.FrictionAt(math.Abs(rpm)) * math.Tanh(rpm/50) // drag opposes rotation either way

@@ -154,7 +154,7 @@ func (d *Decor) animate(tag string, pivot, axis Vec3) {
 // --------------------------------------------------------------- grilles --
 
 func (bb *BodyBuild) grilleDecor(l Look, a int, c Vec3, nose *station) {
-	if bb.kxGrille(l, a, c, nose) || bb.truckGrille(l, a, c, nose) || bb.civGrille(l, a, c, nose) || bb.toraGrille(l, a, c, nose) || bb.sparrowGrille(l, a, c, nose) || bb.aobaGrille(l, a, c, nose) {
+	if bb.kxGrille(l, a, c, nose) || bb.truckGrille(l, a, c, nose) || bb.civGrille(l, a, c, nose) || bb.toraGrille(l, a, c, nose) || bb.sparrowGrille(l, a, c, nose) || bb.aobaGrille(l, a, c, nose) || bb.vireoGrille(l, a, c, nose) || bb.rustyGrille(l, a, c, nose) {
 		return
 	}
 	k := bb.kit(a)
@@ -172,6 +172,19 @@ func (bb *BodyBuild) grilleDecor(l Look, a int, c Vec3, nose *station) {
 			k.box(c.Add(V(0.015, 0, z)), V(0.008, w, 0.006), QuatIdent, l.Chrome, "")
 		}
 		k.box(c.Add(V(0.03, 0, 0)), V(0.01, 0.05, 0.035), QuatIdent, l.Accent, "")
+	case "halcyon_teeth": // late 1950s: a wide chrome mouth, two bars and a row of chrome teeth
+		w, ht := nose.hw*0.62, h*0.15
+		cc := c.Add(V(0, 0, -h*0.05))
+		k.box(cc, V(0.02, w, ht), QuatIdent, colBlack, "")
+		for _, s := range []float64{-1, 1} {
+			k.box(cc.Add(V(0.012, 0, s*ht)), V(0.025, w+0.03, 0.016), QuatIdent, l.Chrome, "")
+			k.cyl(cc.Add(V(0.012, s*(w+0.02), 0)), V(0, 0, 1), 0.022, ht+0.01, l.Chrome, "")
+		}
+		k.box(cc.Add(V(0.016, 0, ht*0.3)), V(0.01, w, 0.008), QuatIdent, l.Chrome, "")
+		for i := -6; i <= 6; i++ { // the teeth
+			k.box(cc.Add(V(0.02, float64(i)*w/6.8, -ht*0.3)), V(0.018, 0.014, ht*0.55), QuatIdent, l.Chrome, "")
+		}
+		k.cyl(c.Add(V(0.03, 0, h*0.16)), V(1, 0, 0), 0.045, 0.008, l.Accent, "") // round badge
 	case "mesh": // sports car: low wide trapezoid intake with diagonal mesh
 		w, ht := nose.hw*0.6, h*0.16
 		cc := c.Add(V(0, 0, -h*0.12))
@@ -254,7 +267,7 @@ func (bb *BodyBuild) headlightDecor(l Look, a int, p Vec3, ys float64) {
 	k := bb.kit(a)
 	first := len(bb.Decor)
 	defer bb.tagLamps(first, colLens, "lamp_head")
-	if bb.kxHeadlight(l, k, p, ys) || bb.toraHeadlight(l, k, p, ys) || bb.aobaHeadlight(l, k, p, ys) {
+	if bb.kxHeadlight(l, k, p, ys) || bb.toraHeadlight(l, k, p, ys) || bb.aobaHeadlight(l, k, p, ys) || bb.vireoHeadlight(l, k, p, ys) {
 		return
 	}
 	switch l.Headlight {
@@ -293,7 +306,7 @@ func (bb *BodyBuild) taillightDecor(l Look, a int, p Vec3, ys float64) {
 	k := bb.kit(a)
 	first := len(bb.Decor)
 	defer bb.tagLamps(first, colRed, "lamp_rear")
-	if bb.kxTaillight(l, k, p, ys) || bb.toraTaillight(l, k, p, ys) || bb.aobaTaillight(l, k, p, ys) {
+	if bb.kxTaillight(l, k, p, ys) || bb.toraTaillight(l, k, p, ys) || bb.aobaTaillight(l, k, p, ys) || bb.vireoTaillight(l, k, p, ys) {
 		return
 	}
 	switch l.Taillight {
@@ -386,7 +399,7 @@ func (bb *BodyBuild) doorDecor(def *Def, pr *panelResult, dr [2]float64, y, ys, 
 	k.box(V((dr[0]+dr[1])/2, in-ys*0.012, zb+0.15), V((dr[1]-dr[0])*0.4, 0.015, 0.07), QuatIdent, scaleCol(l.Cabin, 0.6), "")
 	k.cyl(V(dr[1]-0.25, in-ys*0.008, zb+0.12), V(0, ys, 0), 0.06, 0.006, colBlack, "")
 	switch baseStyle(l.Interior) {
-	case "vintage": // window winder and wood strip
+	case "vintage", "classic": // window winder and wood strip
 		k.cyl(V(dr[0]+0.3, in-ys*0.02, zt-0.18), V(0, ys, 0), 0.03, 0.01, l.Chrome, "")
 		k.box(V(dr[0]+0.33, in-ys*0.04, zt-0.18), V(0.06, 0.008, 0.008), QuatIdent, l.Chrome, "")
 		k.box(V((dr[0]+dr[1])/2, in-ys*0.008, zt-0.06), V((dr[1]-dr[0])*0.45, 0.008, 0.02), QuatIdent, l.Accent, "")
@@ -411,7 +424,7 @@ func (bb *BodyBuild) hoodDecor(def *Def, pr *panelResult, x0, x1, z0, z1 float64
 			k.box(V(x1-0.05, y, z1+0.01), V(0.04, 0.025, 0.015), QuatIdent, colBlack, "")
 		}
 		k.box(mid, V((x1-x0)*0.35, 0.25, 0.02), QuatIdent, def.Color, "")
-	case "vintage": // hood ornament
+	case "vintage", "classic": // hood ornament
 		k.box(V(x1-0.03, 0, z1+0.03), V(0.03, 0.006, 0.025), QuatIdent, l.Chrome, "")
 	case "work": // power bulge
 		k.box(mid, V((x1-x0)*0.4, 0.3, 0.035), QuatIdent, def.Color, "")
@@ -428,7 +441,7 @@ func (bb *BodyBuild) trunkDecor(def *Def, pr *panelResult, x, z0, z1 float64) {
 	l := def.Look
 	k := bb.kit(pr.anchor)
 	switch def.Look.Interior {
-	case "vintage":
+	case "vintage", "classic":
 		k.box(V(x-0.25, 0, z1+0.02), V(0.03, 0.12, 0.01), QuatIdent, l.Chrome, "") // badge
 	case "sport":
 		k.box(V(x-0.1, 0, z1+0.015), V(0.02, 0.08, 0.006), QuatIdent, l.Accent, "")
@@ -545,7 +558,7 @@ func (bb *BodyBuild) extras(def *Def, front, trunk []int32) {
 	// Chrome side strip on the vintage sedan, flares on the off-roader:
 	// body-anchored styling.
 	switch l.Interior {
-	case "vintage":
+	case "vintage", "classic":
 		for i := 1; i < len(bb.sts)-2; i++ {
 			a, c := &bb.sts[i], &bb.sts[i+1]
 			for sd, ys := range []float64{1, -1} {

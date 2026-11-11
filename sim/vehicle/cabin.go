@@ -66,7 +66,7 @@ func interiorSpec(m, yield float64) softbody.BeamSpec {
 // structural reports whether a node is part of the load-bearing shell.
 func (bb *BodyBuild) structural(n int32) bool {
 	p := Part(bb.Body.Nodes[n].Part)
-	return !bb.attached[n] && p != PartEngine && p != PartRadiator && p != PartFrontBumper && p != PartRearBumper
+	return !bb.attached[n] && !engineBayPart(p) && p != PartFrontBumper && p != PartRearBumper
 }
 
 // cabinStructure adds the tunnel, the cross-car beam and a fitted roll

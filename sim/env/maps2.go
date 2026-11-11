@@ -99,8 +99,9 @@ func (m *mapBuilder) city(cx, cy float64, nx, ny int, block float64) func() {
 				if i%3 == 0 && j%3 == 0 {
 					for _, c := range [][2]float64{{1, 1}, {-1, -1}} {
 						px, py := x+c[0]*(width(i)/2+1.2), y+c[1]*(width(j)/2+1.2)
-						m.pole(px, py, 5.5)
-						m.e.AddBox(V(px, py, m.hf.Height(px, py)+5.2), V(0.25, 0.25, 0.6), QuatIdent, Concrete, KindBarrier)
+						if m.pole(px, py, 5.5) {
+							m.e.AddBox(V(px, py, m.hf.Height(px, py)+5.2), V(0.25, 0.25, 0.6), QuatIdent, Concrete, KindBarrier)
+						}
 					}
 				} else if (i+j)%2 == 0 {
 					m.pole(x+width(i)/2+1, y+width(j)/2+1, 7)
@@ -142,10 +143,20 @@ func (m *mapBuilder) village(cx, cy float64, yaw float64) func() {
 			p := at(f[0], f[1])
 			for _, s := range []float64{-1, 1} {
 				q := p.Add(side.Scale(s * 25))
-				m.e.AddBox(V(q.X, q.Y, m.hf.Height(q.X, q.Y)+0.5), V(30, 0.06, 0.5), QuatFromYaw(yaw), Concrete, KindRail)
+				// In 10 m panels, leaving a gap wherever a road runs through.
+				for k := -2.5; k <= 2.5; k++ {
+					c := q.Add(dir.Scale(k * 10))
+					if m.onRoad(c.X, c.Y, 3) || m.onRoad(c.X+dir.X*5, c.Y+dir.Y*5, 3) || m.onRoad(c.X-dir.X*5, c.Y-dir.Y*5, 3) {
+						continue
+					}
+					m.e.AddBox(V(c.X, c.Y, m.hf.Height(c.X, c.Y)+0.5), V(5, 0.06, 0.5), QuatFromYaw(yaw), Concrete, KindRail)
+				}
 			}
 			for k := 0; k < 5; k++ {
 				h := p.Add(dir.Scale((m.rand() - 0.5) * 40)).Add(side.Scale((m.rand() - 0.5) * 30))
+				if m.onRoad(h.X, h.Y, 2) {
+					continue // not on a road
+				}
 				m.e.AddCylinder(V(h.X, h.Y, m.hf.Height(h.X, h.Y)), 0.8, 1.2, KindRock)
 			}
 		}
@@ -436,14 +447,19 @@ func OpenWorld() *Environment {
 	villageDeco := m.village(-550, -550, 0.3)
 	indDeco := m.industrial(450, -720, 220, 110)
 	stunt := m.stuntPark(-780, 420)            // hidden in the forest
-	m.addPad(-150, -900, 420, 30, 50, Asphalt) // abandoned airstrip
+	m.addPad(-245, -900, 325, 30, 50, Asphalt) // abandoned airstrip (650 m, ending short of the river)
+	m.addPad(115, -900, 40, 30, 15, Grass)     // the overrun: kept clear of trees up to the river bank
 	// Main roads tying the regions together.
 	m.addRoad(11, Asphalt, V(-980, -200, 0), V(-500, -260, 0), V(-100, -150, 0), V(180, -160, 0)) // highway west
 	m.roads[len(m.roads)-1].name = "highway_west"
-	m.addRoad(9, Asphalt, V(450, 120, 0), V(400, 400, 0), V(150, 700, 0), V(-100, 950, 0))  // north road to the hills
-	m.addRoad(8, Asphalt, V(-100, -150, 0), V(-300, -450, 0), V(-480, -540, 0))             // to the village
-	m.addRoad(8, Asphalt, V(450, -380, 0), V(450, -610, 0))                                 // city to industry
-	m.addRoad(7, Asphalt, V(-480, -560, 0), V(-300, -870, 0))                               // village to airstrip
+	m.addRoad(9, Asphalt, V(450, 120, 0), V(400, 400, 0), V(150, 700, 0), V(-100, 950, 0)) // north road to the hills
+	m.addRoad(8, Asphalt, V(-100, -150, 0), V(-300, -450, 0), V(-480, -540, 0))            // to the village
+	m.addRoad(8, Asphalt, V(450, -380, 0), V(450, -610, 0))                                // city to industry
+	m.addRoad(7, Asphalt, V(-480, -560, 0), V(-300, -870, 0))                              // village to airstrip
+	// The depot road: straight from the village to the industrial depot,
+	// over the river on its own bridge (the Sparrow's way to the depot).
+	m.addRoad(7, Asphalt, V(-480, -575, 0), V(-260, -635, 0), V(-40, -660, 0), V(120, -680, 0), V(203, -718, 0))
+	m.roads[len(m.roads)-1].name = "depot_road"
 	m.addRoad(5, Dirt, V(-100, -150, 0), V(-350, 150, 0), V(-600, 300, 0), V(-760, 420, 0)) // forest track
 	m.addRoad(4, Dirt, V(-350, 150, 0), V(-500, 600, 0), V(-300, 850, 0), V(-100, 950, 0))  // ridge trail
 	m.addRoad(4.5, Gravel, V(150, 700, 0), V(500, 820, 0), V(820, 900, 0))                  // hill gravel road

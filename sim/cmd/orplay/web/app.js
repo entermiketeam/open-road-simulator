@@ -300,7 +300,7 @@ const state = {
   garage: { open: false, sel: 0 },             // vehicle selection menu (J)
 };
 // Any full-screen menu open: driving and walking input pause.
-const uiOpen = () => state.menuOpen || state.garage.open || state.showroom.open;
+const uiOpen = () => state.menuOpen || state.garage.open || state.showroom.open || !!(state.campaignUI && state.campaignUI.screen);
 const FOREST = "forgotten_forest";
 // On foot: on any map (frame.onfoot), and in the Forest mode (forest.walker).
 const walkerOf = () => state.frame && (state.frame.onfoot || (state.frame.forest && state.frame.forest.walker));
@@ -314,6 +314,7 @@ const DEFAULT_KEYS = {
   enterExit: "Enter", repair: "KeyB", seatDummy: "KeyV",
   signalLeft: "KeyZ", signalRight: "KeyX", horn: "KeyH", garage: "KeyJ", ignition: "KeyI",
   hitch: "KeyK", emergency: "KeyN", lightSelect: "KeyU", refuel: "KeyY",
+  nitro: "Backquote", hazard: "Quote", plane: "F2",
 };
 const KEY_LABELS = {
   interact: "Interaction mode", dummy: "Spawn crash test dummy", camera: "Change camera", recover: "Recover vehicle",
@@ -329,6 +330,8 @@ const KEY_LABELS = {
   lightSelect: "Select lighting channel (then 0-9 sets intensity)",
   lights: "Headlights on / off (Shift: high beams)",
   refuel: "Refuel (hold, stopped at a pump)",
+  nitro: "Nitro on / off (Ё)", hazard: "Hazard lights on / off (Э)",
+  plane: "Plane (on a map with a runway)",
 };
 const key = a => state.settings.keys[a] || DEFAULT_KEYS[a];
 // Fuel use multiplier. Realistic consumption (×1) barely moves the gauge
@@ -421,6 +424,33 @@ function groundHeight(x, y) {
   return fx >= fy ? h00 + (h10 - h00) * fx + (h11 - h10) * fy : h00 + (h11 - h01) * fx + (h01 - h00) * fy;
 }
 
+// addWindows puts rows of glazed windows, each in a light frame, on the
+// walls of a building box: a row per storey (3.2 m), one every ~3 m along
+// the wall, flat panes just proud of the wall (two triangles each, so a
+// whole city stays light).
+function addWindows(b, box, wallCol) {
+  const q = box.q, c = box.c, h = box.h;
+  const glass = [0.13, 0.17, 0.23], frame = V.scale(wallCol, 1.35);
+  const ax = [qrot(q, [1, 0, 0]), qrot(q, [0, 1, 0]), qrot(q, [0, 0, 1])];
+  const up = ax[2];
+  for (const [ni, ui] of [[0, 1], [1, 0]]) for (const s of [1, -1]) {
+    const n = V.scale(ax[ni], s), u = ax[ui], hw = h[ui], hd = h[ni];
+    const cols = Math.min(10, Math.floor(2 * hw / 3));
+    if (cols < 1) continue;
+    const storeys = Math.min(12, Math.max(2 * h[2] >= 2.6 ? 1 : 0, Math.floor((2 * h[2] - 1.0) / 3.2))); // a cottage still gets its row
+    for (let f = 0; f < storeys; f++) {
+      const z = -h[2] + 1.0 + f * 3.2 + 0.7; // the window's centre height on this storey
+      for (let k = 0; k < cols; k++) {
+        const y = -hw + (k + 0.5) * (2 * hw / cols);
+        const at = (du, dz, out) => V.add(V.add(V.add(c, V.scale(n, hd + out)), V.scale(u, y + du)), V.scale(up, z + dz));
+        const pane = (w2, h2, out, col) => b.quad(at(-w2 * s, -h2, out), at(w2 * s, -h2, out), at(w2 * s, h2, out), at(-w2 * s, h2, out), col, n);
+        pane(0.62, 0.78, 0.02, frame); // frame
+        pane(0.52, 0.68, 0.03, glass); // glass
+      }
+    }
+  }
+}
+
 async function loadProps() {
   const props = await getJSON("/api/props");
   const KIND = {
@@ -436,6 +466,7 @@ async function loadProps() {
     if (box.kind === "building") col = [0.45 + 0.25 * k, 0.42 + 0.2 * k, 0.38 + 0.12 * (1 - k)];
     if (box.kind === "container") col = [[0.6, 0.15, 0.08], [0.1, 0.3, 0.55], [0.15, 0.45, 0.2], [0.75, 0.55, 0.1]][Math.floor(k * 4)];
     addBox(b, box.c, box.h, box.q, col);
+    if (box.kind === "building") addWindows(b, box, col);
   }
   // Trees are instanced: one unit tree (trunk + canopy), per-tree offset/scale/tint.
   const inst = [], lamps = [];
@@ -557,6 +588,16 @@ function animation(d, tele, steer, veh) {
 
 // Build a vehicle (or debris) mesh: skin + decor for the nodes present.
 // Opaque geometry goes to `out`, glass to `glass`.
+// rustColor: worn, chalky paint with rust coming through, most of all low
+// down (sills, arches) and in scattered patches higher up. Per triangle,
+// always the same pattern.
+function rustColor(col, t, z) {
+  const h = ((t * 2654435761) >>> 0) % 1000 / 1000, h2 = ((t * 40503 + 7) >>> 0) % 1000 / 1000;
+  const low = z < 0.75 ? 0.55 : z < 1.0 ? 0.25 : 0.12;
+  if (h < low) return h2 < 0.5 ? [0.3, 0.12, 0.04] : [0.42, 0.19, 0.06];
+  const fade = 0.8 + 0.35 * h2; // patchy, sun-bleached paint
+  return [Math.min(1, col[0] * fade + 0.04), Math.min(1, col[1] * fade + 0.03), Math.min(1, col[2] * fade + 0.03)];
+}
 function buildVehicle(topo, nodes, present, vis, out, glass, tele, steer, hl, veh, liv, decal) {
   // hl: null | {all:true} | {part:index} — highlighted for interaction mode.
   const hlNode = i => hl && (hl.all || (hl.part >= 0 && topo.nodePart[i] === hl.part && topo.bolt[i] === "1"));
@@ -576,6 +617,7 @@ function buildVehicle(topo, nodes, present, vis, out, glass, tele, steer, hl, ve
       continue;
     }
     let col = m === 0 && liv ? liveryColor(liv, topo, topo.triPart[t]) : matColor(topo, m);
+    if (topo.rust && m === 0 && !liv) col = rustColor(col, t, topo.rest[ia * 3 + 2]); // the Rust Bucket's worn paint
     if (hl && (hlNode(ia) || hlNode(ib) || hlNode(ic))) col = tint(col, hl.all ? 0.35 : 0.65);
     out.push(...A, ...n, ...col, 0, ...B, ...n, ...col, 0, ...C, ...n, ...col, 0);
   }
@@ -726,7 +768,7 @@ function drawVehicles() {
   for (const v of f.vehicles || []) {
     const topo = state.topo[v.def];
     if (!topo) { topology(v.def); continue; }
-    if (topo === "loading") continue;
+    if (topo === "loading" || v.skip) continue; // (skip: a rigid vehicle whose shape hasn't arrived yet)
     const off = new Set(v.off || []);
     const out = [];
     let hl = null;
@@ -735,9 +777,29 @@ function drawVehicles() {
     if (H && H.kind === "vehicle" && H.id === v.id && !(H.wheel >= 0)) hl = H.part >= 0 ? { part: H.part } : { all: true };
     const paint = paintOf(v), factory = topo.color, ghost = ghostOf(v);
     // A sleeping vehicle hasn't moved: reuse its mesh unless its look changed.
-    const look = JSON.stringify([hl, !!v.head, !!v.high, paint && paint.color, ghost && Math.round(ghost.condition * 50), v.vis.length, (v.off || []).length, v.towing || 0, !!v.far]);
+    const look = JSON.stringify([hl, !!v.head, !!v.high, paint && paint.color, ghost && Math.round(ghost.condition * 50), (v.vis || "").length, (v.off || []).length, v.towing || 0, !!v.far]);
     const prev = state.dyn["v" + v.id];
-    if (v.asleep && prev && prev.look === look && v.id !== f.player) {
+    if (v.rigid && v.shape) { // gliding or parked: its own shape, placed by its pose (built once)
+      const p = v.pose, C = [p[0], p[1], p[2]], q = [p[3], p[4], p[5], p[6]], key = look + "|" + v.shape.ver;
+      let m = state.dyn["r" + v.id];
+      if (!m || m.look !== key) {
+        const glass = [];
+        if (paint) topo.color = paint.color;
+        if (ghost) topo.color = mixc([0.24, 0.17, 0.12], factory, 0.15 + 0.35 * ghost.condition);
+        const liv = !paint && !ghost && liveryOf(v);
+        buildVehicle(topo, v.shape.local, i => !off.has(i), v.vis, out, glass, null, v.steer || 0, hl, v, liv || null, null);
+        topo.color = factory;
+        m = dynMesh("r" + v.id, out);
+        m.look = key; m.glassL = glass;
+      }
+      m.used = true;
+      drawMesh(m, trs(C, q, [1, 1, 1]));
+      const g = m.glassL;
+      for (let i = 0; i < g.length; i += 10) {
+        const P = V.add(C, qrot(q, [g[i], g[i + 1], g[i + 2]])), N = qrot(q, [g[i + 3], g[i + 4], g[i + 5]]);
+        glassAll.push(P[0], P[1], P[2], N[0], N[1], N[2], g[i + 6], g[i + 7], g[i + 8], g[i + 9]);
+      }
+    } else if (v.asleep && prev && prev.look === look && v.id !== f.player) {
       prev.used = true;
       drawMesh(prev);
       glassAll.push(...prev.glass);
@@ -756,7 +818,7 @@ function drawVehicles() {
     }
     drawStruts(topo, v.nodes, i => !off.has(i));
     v.wheels.forEach((w, wi) => {
-      if (w.off) return;
+      if (w.off || w.hide) return; // (hide: the second half of a three-wheeler's centre wheel)
       const X = V.scale(qrot(w.q, [1, 0, 0]), w.r), Y = V.scale(qrot(w.q, [0, 1, 0]), w.w), Z = V.scale(qrot(w.q, [0, 0, 1]), w.r);
       const lit = H && H.kind === "vehicle" && H.id === v.id && (H.wheel === wi || hl && hl.all);
       const rim = lit ? HL : (topo.rim || [0.6, 0.6, 0.6]);
@@ -769,7 +831,7 @@ function drawVehicles() {
   }
   // Debris: parts reuse their vehicle's topology with only their own nodes.
   for (const d of f.debris || []) {
-    if (d.cargo) { drawMesh(dynMesh("d" + d.id, rockMesh(d.nodes, d.id))); continue; }
+    if (d.cargo) { drawMesh(dynMesh("d" + d.id, cargoMesh(d))); continue; }
     if (d.wheel) {
       const n = d.nodes, h0 = [n[0], n[1], n[2]], h1 = [n[3], n[4], n[5]], t0 = [n[6], n[7], n[8]];
       const c = V.scale(V.add(h0, h1), 0.5), Y = V.norm(V.sub(h0, h1));
@@ -943,6 +1005,7 @@ function camera(dt) {
   const L = state.look;
   L.idle += dt;
   if (state.camMode === 0 && L.idle > 2) { L.yaw *= Math.exp(-dt * 2); L.pitch *= Math.exp(-dt * 2); }
+  if (flying() && state.camMode !== 3) return planeCamera(dt); // plane.js
   if (state.camMode === 3 || !t) {
     const F = state.free, sp = (state.keys.ShiftLeft ? 60 : 15) * dt;
     const fwd = [Math.cos(F.yaw) * Math.cos(F.pitch), Math.sin(F.yaw) * Math.cos(F.pitch), Math.sin(F.pitch)];
@@ -1050,6 +1113,7 @@ function render(dt) {
   drawMesh(state.treeMesh);
   if (sky.night && state.lampMesh) drawMesh(state.lampMesh);
   drawVehicles();
+  drawPlane();
   drawMissionWorld(dt);
   // Transparent pass: water, glass, and the faint end-of-the-world barrier.
   gl.enable(gl.BLEND);
@@ -1062,6 +1126,7 @@ function render(dt) {
   gl.uniform1f(U.uAlpha, 0.05);
   drawMesh(state.boundaryMesh);
   drawMissionGlow(dt);
+  drawAirFx(dt); // plane.js: fire and smoke
   gl.depthMask(true);
   gl.disable(gl.BLEND);
   gl.uniform1f(U.uAlpha, 1);
@@ -1144,7 +1209,7 @@ function drawMissionGlow(dt) {
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE); // additive: things glow
   for (const m of (mi && mi.markers) || []) {
     const col = MARKER_COL[m.kind] || [1, 1, 1], p = m.pos;
-    if (m.kind === "contact") continue;
+    if (m.kind === "contact" || m.kind.startsWith("arch")) continue; // arches: drawArches
     if (m.kind === "feather") { // a white feather turning slowly above the alley mouth
       gl.uniform1f(U.uAlpha, 0.9 * m.alpha);
       const q = qmul(qaxis([0, 0, 1], now * 0.8), qaxis([1, 0, 0], 0.5));
@@ -1176,6 +1241,7 @@ function drawMissionGlow(dt) {
   drawSignals();
   drawExhaust(dt);
   drawSmoke(dt);
+  drawArches();
   drawUnderglow();
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   gl.uniform1f(U.uAlpha, 1);
@@ -1228,7 +1294,8 @@ function drawGhostCarLights() {
 const SIGNAL_PERIOD = 0.7;
 function signalLit(side) {
   const s = state.signal;
-  return s.side === side && ((performance.now() / 1000 - s.t0) % SIGNAL_PERIOD) < SIGNAL_PERIOD * 0.55;
+  // Hazard lights ("both"): every indicator flashes, all in one phase.
+  return (s.side === side || s.side === "both") && ((performance.now() / 1000 - s.t0) % SIGNAL_PERIOD) < SIGNAL_PERIOD * 0.55;
 }
 // Per topology, the outermost nodes of each lamp part (rest coordinates).
 function signalNodes(topo) {
@@ -1281,9 +1348,9 @@ function signalLamps(pv) {
   if (!pv || !side || walking() || !signalLit(side)) return;
   const topo = state.topo[pv.def];
   if (!topo || topo === "loading") return;
-  const sn = signalNodes(topo), off = new Set(pv.off || []), s = side === "left" ? "l" : "r";
+  const sn = signalNodes(topo), off = new Set(pv.off || []), sides = side === "both" ? ["l", "r"] : [side === "left" ? "l" : "r"];
   const col = [1.0, 0.55, 0.05], ball = cached("glowball" + col, b => addSphere(b, [0, 0, 0], 1, col, 1));
-  for (const name of ["headlight_" + s, "taillight_" + s]) {
+  for (const name of sides.flatMap(s => ["headlight_" + s, "taillight_" + s])) {
     let c = [0, 0, 0], n = 0;
     for (const i of sn[name] || []) if (!off.has(i)) { c = V.add(c, [pv.nodes[i * 3], pv.nodes[i * 3 + 1], pv.nodes[i * 3 + 2]]); n++; }
     if (!n) continue; // lamp torn off: nothing to flash
@@ -1347,7 +1414,8 @@ function drawGhost(g) {
 function drawExhaust(dt) {
   const f = state.frame, t = f && f.telemetry, pv = playerVehicle();
   const ps = state.particles;
-  const on = f && f.unlocks && f.unlocks.exhaust_spectral && state.settings.exhaust === "spectral";
+  const nitro = !!(pv && pv.nitro);
+  const on = nitro || f && f.unlocks && f.unlocks.exhaust_spectral && state.settings.exhaust === "spectral";
   if (on && t && pv && !f.paused) {
     const topo = state.topo[pv.def];
     let src = null;
@@ -1359,11 +1427,14 @@ function drawExhaust(dt) {
     }
     if (src) {
       const back = qrot(t.rot, [-1, 0, 0]), vel = qrot(t.rot, [t.speed, 0, 0]);
-      const rate = 12 + 90 * t.throttle * Math.min(t.rpm / Math.max(t.redline, 1), 1);
+      const rate = nitro ? 160 : 12 + 90 * t.throttle * Math.min(t.rpm / Math.max(t.redline, 1), 1);
       for (let k = rate * dt; k > 0; k--) {
         if (Math.random() > k) break;
         const jit = [(Math.random() - 0.5) * 0.6, (Math.random() - 0.5) * 0.6, Math.random() * 0.4];
-        ps.push({ p: V.add(src, V.scale(back, 0.1)), v: V.add(V.scale(vel, 0.8), V.add(V.scale(back, 2 + 4 * t.throttle), jit)), life: 0, max: 0.25 + 0.35 * Math.random() * (0.4 + t.throttle) });
+        // Nitro: a long, fast blue-white jet straight out of the tailpipe.
+        const push = nitro ? 9 + 4 * Math.random() : 2 + 4 * t.throttle;
+        ps.push({ p: V.add(src, V.scale(back, 0.1)), v: V.add(V.scale(vel, 0.8), V.add(V.scale(back, push), V.scale(jit, nitro ? 0.3 : 1))),
+          life: 0, max: nitro ? 0.18 + 0.12 * Math.random() : 0.25 + 0.35 * Math.random() * (0.4 + t.throttle), nitro });
       }
     }
   }
@@ -1371,26 +1442,34 @@ function drawExhaust(dt) {
   state.particles = ps.filter(q => q.life < q.max).slice(-300);
   for (const q of state.particles) {
     const k = q.life / q.max, size = 0.05 + 0.14 * k;
-    const step = Math.min(3, Math.floor(k * 4)), col = mixc([0.25, 0.55, 1.0], [0.45, 0.12, 0.85], step / 3);
-    gl.uniform1f(U.uAlpha, 0.22 * (1 - k));
-    drawMesh(cached("puff" + step, b => addSphere(b, [0, 0, 0], 1, col, 1)), trs(q.p, [1, 0, 0, 0], [size, size, size]));
+    const step = Math.min(3, Math.floor(k * 4));
+    const col = q.nitro ? mixc([0.06, 0.3, 1.0], [0.2, 0.05, 0.9], step / 3) : mixc([0.25, 0.55, 1.0], [0.45, 0.12, 0.85], step / 3);
+    gl.uniform1f(U.uAlpha, (q.nitro ? 0.8 : 0.22) * (1 - k * 0.7));
+    // Nitro is blended normally (not added) so it stays blue on a bright road.
+    if (q.nitro) gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    drawMesh(cached((q.nitro ? "nitro" : "puff") + step, b => addSphere(b, [0, 0, 0], 1, col, 1)), trs(q.p, [1, 0, 0, 0], [size, size, size]));
+    if (q.nitro) gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
   }
 }
 
 // Midnight Courier paint (Night Courier reward): deep navy, plus a cyan
 // underglow after dark.
-const PAINTS = { midnight: { color: [0.02, 0.03, 0.08], glow: [0.1, 0.8, 1.0] } };
+const PAINTS = { midnight: { color: [0.02, 0.03, 0.08], glow: [0.1, 0.8, 1.0] },
+  // Missions-board rewards (unlock id paint_<key>).
+  harvest: { color: [0.85, 0.32, 0.04], name: "Harvest Orange" }, courier: { color: [0.92, 0.7, 0.03], name: "Courier Yellow" },
+  teal: { color: [0.03, 0.45, 0.42], name: "Sparrow Teal" }, chrono: { color: [0.62, 0.64, 0.68], name: "Chrono Silver" },
+  valley: { color: [0.1, 0.3, 0.12], name: "Valley Green" }, signal: { color: [0.7, 0.02, 0.02], name: "Signal Red" } };
 function paintOf(v) {
   if (v.paint) return { color: v.paint }; // traffic cars wear their own colour
   const f = state.frame, p = state.settings.paint;
-  if (!f || v.id !== f.player || !PAINTS[p] || !(f.unlocks && f.unlocks.paint_midnight)) return null;
+  if (!f || v.id !== f.player || !PAINTS[p] || !(f.unlocks && f.unlocks["paint_" + p])) return null;
   return PAINTS[p];
 }
 function drawUnderglow() {
   const f = state.frame, t = f && f.telemetry, pv = playerVehicle();
   if (!t || !pv || !state.sky || !state.sky.night) return;
   const paint = paintOf(pv), topo = state.topo[pv.def];
-  if (!paint || !topo || topo === "loading") return;
+  if (!paint || !paint.glow || !topo || topo === "loading") return; // only the Midnight paint glows
   const len = topo.length || 4.2;
   gl.uniform1f(U.uAlpha, 0.1 + 0.03 * Math.sin(performance.now() / 300));
   const ground = groundHeight(t.pos[0], t.pos[1]);
@@ -1535,6 +1614,7 @@ function hud() {
   fpsEl.style.display = state.settings.fps ? "block" : "none";
   fpsEl.textContent = state.fps.value + " FPS";
   document.getElementById("help").style.display = state.settings.help ? "block" : "none";
+  if (planeHud()) return; // flying: the plane's instruments instead of the car's
   const onFoot = walking();
   document.getElementById("gauges").style.display = onFoot ? "none" : "block";
   document.getElementById("damage").style.display = onFoot ? "none" : "block";
@@ -1612,6 +1692,12 @@ function hud() {
     if (Math.abs(t.speed) > 2 && t.fuelRate > 0) g.fillText(`${(t.fuelRate * 3600 / (Math.abs(t.speed) * 3.6) * 100).toFixed(1)} L/100 km`, 240, 218);
     else if (t.fuelRate > 0) g.fillText(`${(t.fuelRate * 3600).toFixed(1)} L/h`, 240, 218);
   }
+  if (t.nitro !== undefined) { // nitro bottle
+    g.fillStyle = "rgba(255,255,255,0.15)"; g.fillRect(205, 170, 70, 6);
+    g.fillStyle = t.nitroOn ? "#4cf" : "#2a6a8a"; g.fillRect(205, 170, 70 * t.nitro, 6);
+    g.font = "bold 10px sans-serif"; g.textAlign = "center"; g.fillStyle = t.nitroOn ? "#6df" : "#9ab";
+    g.fillText(t.nitroOn ? "NITRO ON" : "NITRO", 240, 166);
+  }
   const bar = (x, v, c) => { g.fillStyle = c; g.fillRect(x, 230 - 60 * v, 8, 60 * v); };
   bar(8, t.throttle, "#3d3"); bar(20, t.brake, "#e33"); bar(32, t.clutch, "#58f");
 
@@ -1651,6 +1737,28 @@ function hud() {
     if (ln) { d.fillStyle = lost.has(ln) ? "#333" : damageColor(P(ln)); d.fillRect(cx + wp[i][0], cy + wp[i][1] - 6, 10, 4); }
     if ((S.Rub || [])[i] && !w.off) { d.strokeStyle = "#f80"; d.lineWidth = 2; d.strokeRect(cx + wp[i][0] - 1, cy + wp[i][1] - 1, 12, 30); } // fender rubbing the tyre
   });
+  // Engine components, measured from the soft body (right of the car).
+  const ep = t.engineParts;
+  if (ep) {
+    const ex = 200, pct = x => `${Math.round(Math.min(1, x) * 100)}%`;
+    d.font = "bold 11px sans-serif"; d.fillStyle = "#ccc"; d.textAlign = "left";
+    d.fillText("ENGINE", ex, 50);
+    d.font = "11px sans-serif";
+    const row = (y, label, x, warn) => {
+      d.fillStyle = damageColor(Math.min(1, x)); d.fillRect(ex, y, 10, 11);
+      d.fillStyle = warn ? "#f66" : "#eee"; d.fillText(`${label} ${pct(x)}`, ex + 14, y + 10);
+    };
+    row(56, "Radiator", ep.radiator, ep.radiator > 0.2);
+    row(70, "Intake", ep.intake, ep.intake > 0.3);
+    row(84, "Head", ep.head, ep.head > 0.3);
+    row(98, "Gasket", ep.gasket, ep.gasket > 0.15);
+    row(112, "Block", Math.max(ep.block, ep.internal), ep.block > 0.15 || ep.internal > 0.25);
+    row(126, "Oil pan", ep.oilPan, ep.oilPan > 0.15 || ep.panTorn > 0);
+    row(140, "Mounts", Math.max(ep.mounts, ep.shift), ep.mounts > 0.5);
+    d.fillStyle = (t.oil ?? 1) < 0.3 ? "#f66" : "#eee";
+    d.fillText(`Oil ${pct(t.oil ?? 1)}`, ex, 166);
+    if (ep.compression > 0.05) { d.fillStyle = "#f66"; d.fillText(`Compr. -${pct(ep.compression)}`, ex, 180); }
+  }
   d.font = "12px sans-serif"; d.fillStyle = t.engineTemp > 115 ? "#f44" : "#eee";
   d.fillText(`Engine ${Math.round(t.engineHealth * 100)}%   ${Math.round(t.engineTemp)} °C   coolant ${Math.round(t.coolant * 100)}%`, 12, 222);
   d.fillStyle = "#eee";
@@ -1671,7 +1779,7 @@ function hud() {
 // Achievement notification (shown once when unlocked).
 function showAchievement(a) {
   const el = document.getElementById("achievement");
-  el.innerHTML = `<div class="trophy">🏆</div><div><div class="small">SECRET ACHIEVEMENT UNLOCKED</div><div class="title">${a.name}</div><div class="small">${a.description}</div></div>`;
+  el.innerHTML = `<div class="trophy">🏆</div><div><div class="small">${a.secret ? "SECRET ACHIEVEMENT UNLOCKED" : "ACHIEVEMENT UNLOCKED"}</div><div class="title">${a.name}</div><div class="small">${a.description}</div></div>`;
   el.classList.add("show");
   clearTimeout(showAchievement.timer);
   showAchievement.timer = setTimeout(() => el.classList.remove("show"), 7000);
@@ -1682,8 +1790,15 @@ function cmd(c, arg = "", val = 0) { state.cmds.push({ cmd: c, arg, val }); }
 
 function buildMenu() {
   const m = document.getElementById("menu"), cat = state.catalog;
-  let html = `<h1>OPEN ROAD SIMULATOR</h1><div class="desc">Soft-body vehicle physics sandbox. Physics simulated in Go at 2000 Hz.</div><h2>Vehicles</h2>`;
+  let html = `<h1>OPEN ROAD SIMULATOR</h1><div class="desc">Soft-body vehicle physics sandbox. Physics simulated in Go at 2000 Hz.</div>
+    <h2>Campaign, missions, challenges, tasks and achievements</h2><div class="row"><button id="openjobs">🗺 Missions</button><button id="opench">🏁 Challenges</button><button id="openplane">✈ Fly the plane</button><button id="opentasks">📋 Tasks on this map</button><button id="openach">🏆 Achievements</button></div>
+    <div class="row"><button id="opencampaign">Campaign: four missions ▶</button>
+    <span class="desc">Story missions with their own vehicles. Finish them to unlock the Halcyon '58 Saloon.</span></div><h2>Vehicles</h2>`;
   cat.vehicles.forEach((v, i) => {
+    if (isLocked(v.id)) {
+      html += `<div class="row"><button disabled>🔒 ${v.name}</button><span class="desc">${(cat.lockHints || {})[v.id] || "Complete the Campaign"} to unlock.</span></div>`;
+      return;
+    }
     html += `<div class="row"><button data-cmd="vehicle" data-arg="${v.id}">${v.name}</button>
       <span class="desc">${v.engine}, ${Math.round(v.power_kw)} kW, ${v.drivetrain}, ${Math.round(v.mass_kg)} kg: ${v.description}</span>
       <button data-cmd="park" data-arg="${v.id}" data-keep="1">Park one ahead</button></div>`;
@@ -1738,7 +1853,8 @@ function buildMenu() {
   html += `<h2>Secrets <span class="desc">— three hidden missions in the open world</span></h2><div id="secretlist"></div>
     <button data-cmd="abort_mission" data-keep="1" id="abortm">Abandon current mission</button>`;
   html += `<h2>Cosmetics</h2><div class="row">Paint <select id="paint"><option value="factory">Factory colour</option>
-    ${un.paint_midnight ? `<option value="midnight">Midnight Courier</option>` : `<option disabled>??? (locked)</option>`}</select>
+    ${un.paint_midnight ? `<option value="midnight">Midnight Courier</option>` : `<option disabled>??? (locked)</option>`}
+    ${Object.entries(PAINTS).filter(([k, p]) => p.name).map(([k, p]) => un["paint_" + k] ? `<option value="${k}">${p.name}</option>` : `<option disabled>${p.name} (Missions reward)</option>`).join("")}</select>
     &nbsp; Exhaust effect <select id="exhaust"><option value="off">Standard</option>
     ${un.exhaust_spectral ? `<option value="spectral">Spectral Flames</option>` : `<option disabled>??? (locked)</option>`}</select></div>`;
   html += `<h2>Simulation</h2><div class="row">Time of day <input type="range" id="tod" min="0" max="23.75" step="0.25" value="${f.hour || 10}"> <span id="todv">${clock(f.hour || 10)}</span>
@@ -1753,6 +1869,12 @@ function buildMenu() {
   });
   m.querySelectorAll("button[data-cam]").forEach(b => b.onclick = () => { setCamera(Number(b.dataset.cam)); toggleMenu(false); });
   m.querySelector("button[data-close]").onclick = () => toggleMenu(false);
+  m.querySelector("#opencampaign").onclick = () => { toggleMenu(false); showScreen("campaign"); };
+  m.querySelector("#opentasks").onclick = () => { toggleMenu(false); showScreen("tasks"); };
+  m.querySelector("#openach").onclick = () => { toggleMenu(false); showScreen("achievements"); };
+  m.querySelector("#opench").onclick = () => { toggleMenu(false); showScreen("challenges"); };
+  m.querySelector("#openjobs").onclick = () => { toggleMenu(false); showScreen("jobs"); };
+  m.querySelector("#openplane").onclick = () => { toggleMenu(false); cmd("plane"); };
   m.querySelectorAll("input[data-opt]").forEach(c => c.onchange = () => cmd("option", c.dataset.opt));
   const sf = m.querySelector("#setfps"), sh = m.querySelector("#sethelp");
   sf.checked = state.settings.fps; sh.checked = state.settings.help;
@@ -1765,7 +1887,7 @@ function buildMenu() {
   const tod = m.querySelector("#tod");
   tod.oninput = () => { cmd("time", "", Number(tod.value)); m.querySelector("#todv").textContent = clock(Number(tod.value)); };
   const ps = m.querySelector("#paint"), ex = m.querySelector("#exhaust");
-  ps.value = PAINTS[state.settings.paint] && un.paint_midnight ? state.settings.paint : "factory";
+  ps.value = PAINTS[state.settings.paint] && un["paint_" + state.settings.paint] ? state.settings.paint : "factory";
   ex.value = state.settings.exhaust === "spectral" && un.exhaust_spectral ? "spectral" : "off";
   ps.onchange = () => { state.settings.paint = ps.value; saveSettings(); };
   ex.onchange = () => { state.settings.exhaust = ex.value; saveSettings(); };
@@ -1803,7 +1925,8 @@ function syncMenu() {
   if (al && f.achievements) {
     const html = f.achievements.map(a => a.unlocked
       ? `<div class="row">🏆 <b>${a.name}</b> <span class="desc">${a.description}</span></div>`
-      : `<div class="row">🔒 <b>???</b> <span class="desc">Secret achievement</span></div>`).join("");
+      : a.secret ? `<div class="row">🔒 <b>???</b> <span class="desc">Secret achievement</span></div>`
+      : `<div class="row">🔒 <b>${a.name}</b> <span class="desc">${a.description}</span></div>`).join("");
     if (al.innerHTML !== html) al.innerHTML = html;
   }
 }
@@ -1828,7 +1951,7 @@ function setCamera(i) {
 }
 
 // -------------------------------------------------------------- input --
-const BLOCK = new Set(["Tab", "Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Backspace", "F1"]);
+const BLOCK = new Set(["Tab", "Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Backspace", "F1", "F2"]);
 addEventListener("keydown", e => {
   if (state.rebinding) { // capturing a new key in the Controls menu
     e.preventDefault();
@@ -1850,13 +1973,26 @@ addEventListener("keydown", e => {
     if (e.code === "ArrowRight") { S.yaw -= 0.3; S.idle = 0; }
     return;
   }
+  if (state.campaignUI.screen) { campaignKey(e); return; }
   if (state.garage.open) { garageKey(e, is); return; }
   if (e.code === "Tab" || e.code === "Escape") { toggleMenu(); return; }
   if (is("help") || e.code === "F1") { state.settings.help = !state.settings.help; saveSettings(); }
   if (is("fps")) { state.settings.fps = !state.settings.fps; saveSettings(); }
   if (state.menuOpen) return;
   if (is("garage")) { openGarage(); return; }
+  if (is("plane")) { cmd("plane"); return; }
+  if (flying()) { // in the cockpit: only the keys that mean something in a plane
+    if (is("camera")) setCamera((state.camMode + 1) % 4);
+    if (is("enterExit")) cmd("enter_exit");
+    if (is("recover") || is("respawn")) cmd("recover");
+    if (is("pause")) cmd("pause");
+    if (is("interact")) setInteract(!state.interact.on);
+    return;
+  }
   if (is("horn") && !walking()) audio.horn(true, playerVehicle());
+  if (is("hazard") && !walking()) setSignal("both");
+  // Nitro: Ё. On Mac keyboards that key reports IntlBackslash instead of Backquote.
+  if ((is("nitro") || key("nitro") === "Backquote" && e.code === "IntlBackslash") && !walking()) { e.preventDefault(); cmd("nitro"); }
   if (is("signalLeft") && !walking()) setSignal("left");
   if (is("signalRight") && !walking()) setSignal("right");
   if (is("ignition")) cmd("ignition");
@@ -2330,7 +2466,7 @@ function openGarage(open = true) {
   const pv = playerVehicle(), cur = pv ? list.findIndex(v => v.id === pv.def) : -1;
   G.sel = cur >= 0 ? cur : 0;
   el.innerHTML = `<h1>Choose a vehicle</h1><div class="gsub">← → select · Enter spawn · J / Esc close</div><div class="ggrid">` +
-    list.map((v, i) => `<div class="gcard${v.trailer ? " gtrailer" : ""}" data-i="${i}"><div class="gimg"></div><div class="gname">${v.trailer ? "Trailer: " : ""}${v.name}</div>${v.trailer ? "" : `<div class="gkx">${isKX(v.id) ? configCount(v.id) + " configurations · " : ""}customize${savedFor(v.id).length ? ` · ${savedFor(v.id).length} saved` : ""}</div>`}
+    list.map((v, i) => `<div class="gcard${v.trailer ? " gtrailer" : ""}${isLocked(v.id) ? " glocked" : ""}" data-i="${i}">${isLocked(v.id) ? `<div class="glock">🔒 ${/^vireo/.test(v.id) ? "Arden missions" : "Campaign"}</div>` : ""}<div class="gimg"></div><div class="gname">${v.trailer ? "Trailer: " : ""}${v.name}</div>${v.trailer ? "" : `<div class="gkx">${isKX(v.id) ? configCount(v.id) + " configurations · " : ""}customize${savedFor(v.id).length ? ` · ${savedFor(v.id).length} saved` : ""}</div>`}
       <div class="gstats">${v.trailer ? `${Math.round(v.mass_kg)} kg · parks behind you · K to hitch (trucks only)` : `${v.engine} · ${Math.round(v.power_kw)} kW · ${v.drivetrain} · ${Math.round(v.mass_kg)} kg`}${v.category === "truck" ? " · tows" : ""}</div>
       <div class="gdesc">${v.description || ""}</div>
       ${pv && v.id === pv.def ? `<div class="gcur">current</div>` : ""}</div>`).join("") + `</div>`;
@@ -2349,6 +2485,7 @@ function garageHighlight() {
 }
 function garageSpawn(i) {
   const v = garageList()[i];
+  if (isLocked(v.id)) { toast({ kind: "hint", title: "", text: `🔒 The ${v.name}: ${(state.catalog.lockHints || {})[v.id] || "earned in the Campaign"}` }); return; }
   if (!v.trailer) { openShowroom(v.id); return; } // every vehicle: customize, then drive
   cmd(v.trailer ? "trailer" : "vehicle", v.id);
   openGarage(false);
@@ -2486,6 +2623,8 @@ addEventListener("mousemove", e => {
 function driverInput(dt) {
   const k = state.keys, on = c => (k[c] ? 1 : 0);
   const input = { throttle: 0, brake: 0, steer: 0, clutch: 0, handbrake: 0 };
+  state.flyIn = flying() ? planeInput(dt) : null; // the plane's controls (plane.js)
+  if (state.flyIn) return input;
   if (uiOpen() || state.camMode === 3) return input;
   input.throttle = Math.max(on("KeyW"), on("ArrowUp"));
   input.brake = Math.max(on("KeyS"), on("ArrowDown"));
@@ -2691,6 +2830,37 @@ function forestSound(kind) {
 }
 
 // ---------------------------------------------------------------- loop --
+// Rigid vehicles (distant traffic gliding along its lane, parked cars) come
+// without their nodes: each vehicle's shape is kept in its own frame from
+// the last full update, and its nodes are placed by the pose it comes with.
+const VSHAPE = new Map(); // id -> { local, vis, def, ver }
+state.needShape = new Set(); // rigid vehicles to ask the server for in full
+function rigidVehicles(f) {
+  const seen = new Set();
+  for (const v of f.vehicles || []) {
+    seen.add(v.id);
+    const p = v.pose, C = [p[0], p[1], p[2]], q = [p[3], p[4], p[5], p[6]], qi = [q[0], -q[1], -q[2], -q[3]];
+    let sh = VSHAPE.get(v.id);
+    if (!v.rigid && v.nodes && v.nodes.length) {
+      const n = v.nodes, loc = new Float32Array(n.length);
+      for (let i = 0; i < n.length; i += 3) {
+        const l = qrot(qi, [n[i] - C[0], n[i + 1] - C[1], n[i + 2] - C[2]]);
+        loc[i] = l[0]; loc[i + 1] = l[1]; loc[i + 2] = l[2];
+      }
+      VSHAPE.set(v.id, sh = { local: loc, vis: v.vis, def: v.def, ver: sh ? sh.ver + 1 : 0 });
+    } else if (v.rigid) {
+      if (!sh || sh.def !== v.def) { v.skip = true; v.nodes = []; v.vis = ""; state.needShape.add(v.id); continue; }
+      const L = sh.local, nodes = new Float32Array(L.length);
+      for (let i = 0; i < L.length; i += 3) {
+        const w = qrot(q, [L[i], L[i + 1], L[i + 2]]);
+        nodes[i] = C[0] + w[0]; nodes[i + 1] = C[1] + w[1]; nodes[i + 2] = C[2] + w[2];
+      }
+      v.nodes = nodes; v.vis = sh.vis; v.shape = sh;
+    }
+  }
+  for (const id of VSHAPE.keys()) if (!seen.has(id)) VSHAPE.delete(id);
+}
+
 async function sendFrame(input) {
   state.inFlight = true;
   try {
@@ -2704,7 +2874,8 @@ async function sendFrame(input) {
     }
     const repair = !!state.keys[key("repair")] && !uiOpen();
     const refuel = !!state.keys[key("refuel")] && !uiOpen();
-    const r = await fetch("/api/frame", { method: "POST", body: JSON.stringify({ input, cmds, grab, walk, repair, refuel }) });
+    const r = await fetch("/api/frame", { method: "POST", body: JSON.stringify({ input, cmds, grab, walk, repair, refuel, fly: state.flyIn, need: [...state.needShape] }) });
+    state.needShape.clear();
     const f = await r.json();
     if (f.mapVersion !== state.mapVersion) {
       state.mapVersion = f.mapVersion;
@@ -2714,7 +2885,9 @@ async function sendFrame(input) {
     for (const a of f.unlocked || []) showAchievement(a);
     for (const e of f.missionEvents || []) toast(e);
     for (const e of (f.forest && f.forest.events) || []) { toast(Object.assign({ title: "" }, e)); forestSound(e.kind); }
+    rigidVehicles(f);
     state.frame = f;
+    campaignFrame(f);
     if (state.signal.player !== f.player || (f.forest && f.forest.walker)) { // new vehicle (or on foot): signals off
       if (state.signal.side) state.signal.side = null;
       state.beacons = false;
@@ -2761,7 +2934,7 @@ function loop(now) {
   if (state.interact.on && !state.interact.holding) state.interact.hover = pick();
   hud();
   syncMenu();
-  audio.update(state.frame && state.frame.telemetry);
+  audio.update(flying() ? planeSound() : state.frame && state.frame.telemetry);
   requestAnimationFrame(loop);
 }
 
@@ -2774,4 +2947,8 @@ function loop(now) {
   const cam = /cam=(\d)/.exec(location.hash); // e.g. #cam=1 starts in the cockpit
   if (cam) state.camMode = Number(cam[1]) % 4;
   requestAnimationFrame(loop);
+  const page = /#(campaign|tasks|achievements|challenges|jobs)\b/.exec(location.hash);
+  if (page) showScreen(page[1]); // a link straight to a page
+  else if (/#fly\b/.test(location.hash)) cmd("plane"); // a link straight into the cockpit
+  else if (!sessionStorage.getItem("orsMenuSeen")) showScreen("main"); // Campaign or Free Roam
 })();

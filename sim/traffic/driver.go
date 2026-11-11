@@ -409,9 +409,18 @@ func (m *Manager) drive(c *Car, dt float64, sc *scene, focus Vec3) bool {
 		c.lane = c.laneTo
 	}
 
-	// --- Distant cars glide instead of being simulated.
+	// --- Distant cars glide instead of being simulated (see physicsMin):
+	// physics where the car could reach the player within physicsLead
+	// seconds, or is close anyway.
+	closing := 0.0 // how fast the gap to the player is shrinking (m/s)
+	if dist > 1 {
+		closing = -vel.Sub(m.focusV).Dot(V(pos.X-focus.X, pos.Y-focus.Y, 0).Scale(1 / dist))
+	}
+	reach := physicsMin + math.Max(0, closing)*physicsLead
+	near := dist < reach
+	nearH := dist < reach+physicsHyst && (c.physOK || dist < physicsMin*0.6)
 	switch {
-	case c.kin && dist < physicsNear && (c.physOK || dist < physicsMin):
+	case c.kin && near && (c.physOK || dist < physicsMin*0.6):
 		c.kin = false
 		m.w.SetKinematic(c.ID, false)
 		m.w.With(c.ID, func(v *vehicle.Vehicle) { v.Launch(c.kspeed) })
@@ -429,7 +438,7 @@ func (m *Manager) drive(c *Car, dt float64, sc *scene, focus Vec3) bool {
 		m.w.With(c.ID, func(v *vehicle.Vehicle) { v.Glide(p.Add(V(0, 0, c.rideH)), q.Sub(p), c.kspeed, dt) })
 		c.State = map[bool]string{true: "wait", false: "drive"}[c.kspeed < 0.5]
 		return false
-	case (dist > physicsFar || (!c.physOK && dist > physicsMin+15)) && damage < 0.05 && (c.State == "drive" || c.State == "wait") && speed > -0.5:
+	case !nearH && damage < 0.05 && (c.State == "drive" || c.State == "wait") && speed > -0.5:
 		c.kin, c.kspeed = true, math.Max(speed, 0)
 		c.rideH = pos.Z - c.lanePoint(c.s).Z
 		m.w.SetKinematic(c.ID, true)

@@ -50,6 +50,9 @@ type Def struct {
 	// Upgrade, if set, modifies a copy of the definition into its unlockable
 	// upgraded version (see Upgraded).
 	Upgrade func(*Def) `json:"-"`
+	// Locked, if set, is the progress unlock without which the vehicle can
+	// only be driven where a mission lends it (LockedFor).
+	Locked string `json:"-"`
 }
 
 var defs = map[string]*Def{}

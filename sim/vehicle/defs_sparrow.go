@@ -10,12 +10,11 @@ import (
 // barely 650 kg. It is quick to turn, easy to throw around and happy to
 // lift a rear wheel (or tip over) when pushed through a corner.
 //
-// The single front wheel is simulated as a pair of narrow wheels a few
-// centimetres apart. Together they act like one wide tyre: their contact
-// patches sit almost on the centreline, so the vehicle stands on a tripod
-// and rolls over like a real three-wheeler. Keeping the pair lets the
-// suspension, driveline, damage and grab systems treat it like any other
-// vehicle.
+// The single front wheel is one wheel on the centreline (AxleDef.Single):
+// it is built as two halves at the same point, each with half the tyre,
+// so the vehicle stands on a tripod and rolls over like a real
+// three-wheeler, while the suspension, driveline, damage and grab systems
+// treat it like any other axle. Renderers draw one full wheel.
 func init() {
 	t := roadTire(0.95, 0.24)
 	t.NominalLoad = 1800
@@ -35,7 +34,7 @@ func init() {
 			CabinFront: 1.2, RoofFront: 1.0, RoofRear: 0.10, CabinRear: 0.10, RoofInset: 0.07,
 			OpenBed: true, BoxNose: true, Spacing: 0.4},
 		Stiffness: 0.9, Strength: 0.75,
-		Front: AxleDef{HalfTrack: 0.06, Radius: 0.24, Width: 0.09, WheelMass: 9, Type: Independent,
+		Front: AxleDef{Single: true, HalfTrack: 0.06, Radius: 0.24, Width: 0.0725, WheelMass: 9, Type: Independent,
 			Travel: 0.12, StaticFrac: 0.45, SpringK: 9e3, BumpC: 600, ReboundC: 900, BumpStopK: 1.5e5,
 			StaticToe: 0, Steered: true, Tire: front},
 		Rear: AxleDef{HalfTrack: 0.66, Radius: 0.24, Width: 0.145, WheelMass: 13, Type: SolidAxle,
@@ -47,10 +46,13 @@ func init() {
 				Torque: []pt.CurvePoint{{RPM: 1000, Torque: 38}, {RPM: 2500, Torque: 52}, {RPM: 4000, Torque: 58},
 					{RPM: 5500, Torque: 55}, {RPM: 6800, Torque: 47}, {RPM: 7500, Torque: 40}}},
 			Gears: []float64{3.6, 2.2, 1.45, 1.0}, Reverse: 3.4, FinalDrive: 4.9, ShiftTime: 0.3,
-			Automatic: true, Layout: pt.RWD, RearDiff: pt.DiffSpec{Type: pt.Open},
+			// A mild limited-slip rear axle: with an open one, the inner rear
+			// wheel lifted in a corner spun up (and its partner backwards) and
+			// slammed back onto the road, jerking the microtruck about.
+			Automatic: true, Layout: pt.RWD, RearDiff: pt.DiffSpec{Type: pt.LSD, Preload: 25, LockRatio: 0.35},
 			ClutchTorque: 160, BrakeFront: 450, BrakeRear: 420, Handbrake: 700,
 		},
-		MaxSteer: deg(42), SteerSpeed: deg(150), AssistLatG: 0.42, Ackermann: 0, DragArea: 0.5 * 1.9, LiftArea: -0.05,
+		MaxSteer: deg(42), SteerSpeed: deg(150), AssistLatG: 0.36, Ackermann: 0, DragArea: 0.5 * 1.9, LiftArea: -0.05,
 		Color: [3]float32{0.42, 0.72, 0.62},
 		Look: Look{Grille: "box_micro", Headlight: "square_inset", Taillight: "corner", Mirror: "chrome", Interior: "micro",
 			Extras: []string{"bed_cage"}, HeadlightY: 0.72, HeadlightDZ: 0, TaillightY: 0.86,
@@ -75,7 +77,7 @@ func sparrowTuned(d *Def) {
 	}
 	d.Rear.ARB *= 2
 	d.SteerSpeed = deg(190)
-	d.AssistLatG = 0.5
+	d.AssistLatG = 0.44
 	d.Rear.HalfTrack = 0.76 // wide-track rear axle kit
 	d.Rear.Width = 0.175
 	d.Powertrain.BrakeFront *= 1.3

@@ -132,6 +132,26 @@ const (
 	contactMaxAccel = 3000.0
 )
 
+func min3(a, b, c float64) float64 {
+	if b < a {
+		a = b
+	}
+	if c < a {
+		a = c
+	}
+	return a
+}
+
+func max3(a, b, c float64) float64 {
+	if b > a {
+		a = b
+	}
+	if c > a {
+		a = c
+	}
+	return a
+}
+
 func minf(a, b float64) float64 {
 	if a < b {
 		return a
@@ -163,6 +183,24 @@ func CollideSurfaces(a, b *Body) float64 {
 		return 0
 	}
 	return nodesVsTris(a, b) + nodesVsTris(b, a)
+}
+
+// CollideShallow is CollideSurfaces with contacts limited to nodes at most
+// depth behind a face (instead of the usual ~0.45 m). Used for small,
+// light loads (cargo boxes) resting close to a vehicle's structure: a
+// deep one-sided contact would drag a box sitting just above a face's
+// back (an engine block under a bed floor, a wheel arch) into it.
+func CollideShallow(a, b *Body, depth float64) float64 {
+	// The bounding boxes span node centres: allow for the nodes' radii,
+	// or two boxes resting on each other would never be tested.
+	const m = 0.1
+	amin, amax := a.aabbMin, a.aabbMax
+	bmin, bmax := b.aabbMin, b.aabbMax
+	if amax.X+m < bmin.X || bmax.X+m < amin.X || amax.Y+m < bmin.Y || bmax.Y+m < amin.Y ||
+		amax.Z+m < bmin.Z || bmax.Z+m < amin.Z {
+		return 0
+	}
+	return nodesVsTrisDepth(a, b, depth) + nodesVsTrisDepth(b, a, depth)
 }
 
 // nodesVsNodes treats every node as a sphere, giving the inside of the
@@ -224,10 +262,49 @@ func nodesVsNodes(a, b *Body) float64 {
 }
 
 // nodesVsTris pushes nodes of n out of the triangles of t.
-func nodesVsTris(n, t *Body) float64 {
+func nodesVsTris(n, t *Body) float64 { return nodesVsTrisDepth(n, t, 0) }
+
+// nodesVsTrisDepth is nodesVsTris with a contact depth limit (0: the
+// body's own, see nodeTri).
+func nodesVsTrisDepth(n, t *Body, maxDepth float64) float64 {
 	const margin = 0.1
 	tmin, tmax := t.aabbMin.Sub(V(margin, margin, margin)), t.aabbMax.Add(V(margin, margin, margin))
 	total := 0.0
+	// A small body against a big one (a box against a vehicle): only the
+	// triangles near the small body can be touched. The filter is
+	// conservative (it keeps every triangle nodeTri could accept), so the
+	// result is the same, just cheaper.
+	var cand []int32
+	if len(n.Nodes)*8 < len(t.Tris) {
+		r := 0.0
+		for i := range n.Nodes {
+			r = math.Max(r, n.Nodes[i].Radius)
+		}
+		// nodeTri accepts a node at most max(radius, contact depth) from the
+		// triangle's plane, projecting inside it (2 % barycentric tolerance).
+		depth := contactDepthMax
+		if t.DepthMax > 0 {
+			depth = t.DepthMax
+		}
+		if maxDepth > 0 && maxDepth < depth {
+			depth = maxDepth
+		}
+		e := r + depth + 0.05
+		lo, hi := n.aabbMin.Sub(V(e, e, e)), n.aabbMax.Add(V(e, e, e))
+		for k := range t.Tris {
+			tr := &t.Tris[k]
+			A, B, C := &t.Nodes[tr.A].Pos, &t.Nodes[tr.B].Pos, &t.Nodes[tr.C].Pos
+			if max3(A.X, B.X, C.X) < lo.X || min3(A.X, B.X, C.X) > hi.X ||
+				max3(A.Y, B.Y, C.Y) < lo.Y || min3(A.Y, B.Y, C.Y) > hi.Y ||
+				max3(A.Z, B.Z, C.Z) < lo.Z || min3(A.Z, B.Z, C.Z) > hi.Z {
+				continue
+			}
+			cand = append(cand, int32(k))
+		}
+		if len(cand) == 0 {
+			return 0
+		}
+	}
 	for i := range n.Nodes {
 		nd := &n.Nodes[i]
 		p := nd.Pos
@@ -235,26 +312,32 @@ func nodesVsTris(n, t *Body) float64 {
 			p.Z < tmin.Z || p.Z > tmax.Z {
 			continue
 		}
+		if cand != nil {
+			for _, k := range cand {
+				total += nodeTri(nd, t, &t.Tris[k], maxDepth)
+			}
+			continue
+		}
 		for k := range t.Tris {
-			total += nodeTri(nd, t, &t.Tris[k])
+			total += nodeTri(nd, t, &t.Tris[k], maxDepth)
 		}
 	}
 	return total
 }
 
-func nodeTri(nd *Node, body *Body, tr *Tri) float64 {
+func nodeTri(nd *Node, body *Body, tr *Tri, maxDepth float64) float64 {
 	A, B, C := &body.Nodes[tr.A], &body.Nodes[tr.B], &body.Nodes[tr.C]
 	if tr.Hidden || tr.Ghost || A.Disabled || B.Disabled || C.Disabled {
 		return 0
 	}
 	p, r := nd.Pos, nd.Radius
-	// Cheap AABB reject.
-	if p.X+r < math.Min(A.Pos.X, math.Min(B.Pos.X, C.Pos.X)) ||
-		p.X-r > math.Max(A.Pos.X, math.Max(B.Pos.X, C.Pos.X)) ||
-		p.Y+r < math.Min(A.Pos.Y, math.Min(B.Pos.Y, C.Pos.Y)) ||
-		p.Y-r > math.Max(A.Pos.Y, math.Max(B.Pos.Y, C.Pos.Y)) ||
-		p.Z+r+contactDepthMax < math.Min(A.Pos.Z, math.Min(B.Pos.Z, C.Pos.Z))-contactDepthMax ||
-		p.Z-r-contactDepthMax > math.Max(A.Pos.Z, math.Max(B.Pos.Z, C.Pos.Z))+contactDepthMax {
+	// Cheap AABB reject (plain comparisons: positions are finite).
+	if p.X+r < min3(A.Pos.X, B.Pos.X, C.Pos.X) ||
+		p.X-r > max3(A.Pos.X, B.Pos.X, C.Pos.X) ||
+		p.Y+r < min3(A.Pos.Y, B.Pos.Y, C.Pos.Y) ||
+		p.Y-r > max3(A.Pos.Y, B.Pos.Y, C.Pos.Y) ||
+		p.Z+r+contactDepthMax < min3(A.Pos.Z, B.Pos.Z, C.Pos.Z)-contactDepthMax ||
+		p.Z-r-contactDepthMax > max3(A.Pos.Z, B.Pos.Z, C.Pos.Z)+contactDepthMax {
 		return 0
 	}
 	e1, e2 := B.Pos.Sub(A.Pos), C.Pos.Sub(A.Pos)
@@ -268,6 +351,9 @@ func nodeTri(nd *Node, body *Body, tr *Tri) float64 {
 	depth := contactDepthMax
 	if body.DepthMax > 0 {
 		depth = body.DepthMax
+	}
+	if maxDepth > 0 && maxDepth < depth {
+		depth = maxDepth
 	}
 	if d >= r || d < -depth {
 		return 0

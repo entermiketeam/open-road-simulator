@@ -83,9 +83,10 @@ func TestEngineStateFollowsCondition(t *testing.T) {
 	if kind != SmokeOil || v.OilLevel() > 0.05 || v.motor.wear < 0.1 || v.PT.Engine.Health > 0.35 {
 		t.Fatalf("cracked block: smoke %s, oil %.2f, wear %.2f, health %.2f", kind, v.OilLevel(), v.motor.wear, v.PT.Engine.Health)
 	}
-	// Run dry long enough, it seizes: no health, never restarts.
+	// Run dry long enough, it seizes: no health, never restarts. (A stalled
+	// engine is cranked again after 1.5 s, so allow for one restart.)
 	v.motor.wear = 0.99
-	run(v, e, 3, func(float64) { v.Input.Throttle = 0.5 })
+	run(v, e, 5, func(float64) { v.Input.Throttle = 0.5 })
 	if v.PT.Engine.Health > 0 || v.EngineRunning() {
 		t.Fatalf("a dry, worn-out engine still runs (health %.2f)", v.PT.Engine.Health)
 	}

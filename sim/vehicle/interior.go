@@ -48,6 +48,7 @@ func (bb *BodyBuild) interior(def *Def) {
 	belt := sh.BeltZ
 	cs := map[string]cabinStyle{
 		"vintage":    {0.2, 0.012, 0.42, 2, V3c(0.12, 0.07, 0.04), scaleCol(l.Cabin, 0.9), scaleCol(l.Cabin, 0.6), 2, false, "column", 2},
+		"classic":    {0.215, 0.01, 0.48, 3, V3c(0.9, 0.87, 0.78), scaleCol(l.Cabin, 0.85), def.Color, 2, true, "column", 2}, // 1950s: thin ivory wheel, painted dash, bench
 		"sport":      {0.17, 0.024, 0.2, 3, colBlack, V3c(0.03, 0.03, 0.035), V3c(0.06, 0.06, 0.065), 3, false, "console", 2},
 		"work":       {0.21, 0.02, 0.5, 4, V3c(0.08, 0.08, 0.08), scaleCol(l.Cabin, 0.9), scaleCol(l.Cabin, 0.7), 4, true, "column", 2},
 		"offroad":    {0.19, 0.022, 0.35, 3, V3c(0.05, 0.05, 0.05), scaleCol(l.Cabin, 0.85), V3c(0.08, 0.08, 0.08), 3, false, "console_transfer", 2},
@@ -59,6 +60,11 @@ func (bb *BodyBuild) interior(def *Def) {
 		"city":       {0.18, 0.02, 0.35, 3, colBlack, V3c(0.14, 0.14, 0.15), V3c(0.08, 0.08, 0.09), 2, false, "console", 3},
 		"estate":     {0.19, 0.018, 0.4, 2, V3c(0.1, 0.08, 0.06), scaleCol(l.Cabin, 0.9), scaleCol(l.Cabin, 0.6), 3, false, "console", 2},
 		"bus":        {0.26, 0.022, 1.1, 2, colBlack, V3c(0.15, 0.15, 0.16), V3c(0.08, 0.08, 0.085), 2, false, "dash", 2},
+		"rusty":      {0.21, 0.02, 0.5, 4, V3c(0.12, 0.08, 0.05), V3c(0.36, 0.3, 0.22), V3c(0.42, 0.33, 0.2), 4, true, "column", 2},       // the Rust Bucket: faded tan vinyl, a bench
+		"vireo":      {0.19, 0.022, 0.36, 3, V3c(0.1, 0.1, 0.11), V3c(0.22, 0.22, 0.24), V3c(0.13, 0.13, 0.14), 3, false, "console", 3},   // 2000s grey plastics
+		"vireo_e":    {0.19, 0.022, 0.38, 3, V3c(0.18, 0.15, 0.11), V3c(0.42, 0.38, 0.31), V3c(0.24, 0.21, 0.17), 3, false, "console", 3}, // the estate's two-tone beige
+		"vireo_s":    {0.18, 0.026, 0.3, 3, colBlack, V3c(0.05, 0.05, 0.055), V3c(0.35, 0.04, 0.04), 3, false, "console", 3},              // the V6: black leather, red inserts
+		"vireo_h":    {0.18, 0.024, 0.32, 3, colBlack, V3c(0.1, 0.1, 0.11), V3c(0.06, 0.06, 0.065), 3, false, "console", 3},               // the hatchback's dark trim
 		"tora_h":     {0.185, 0.02, 0.35, 3, colBlack, V3c(0.16, 0.16, 0.18), V3c(0.09, 0.09, 0.1), 3, false, "console", 3},
 		"tora_w":     {0.19, 0.02, 0.38, 2, colBlack, V3c(0.2, 0.19, 0.18), V3c(0.11, 0.1, 0.1), 3, false, "console", 2},
 		"tora_p":     {0.2, 0.02, 0.45, 2, V3c(0.08, 0.08, 0.08), V3c(0.22, 0.22, 0.23), V3c(0.12, 0.12, 0.13), 2, true, "console", 3},

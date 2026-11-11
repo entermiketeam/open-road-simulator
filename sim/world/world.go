@@ -87,9 +87,10 @@ func (w *World) SpawnAt(defID string, pos Vec3, yaw float64) (int32, error) {
 	return v.ID, nil
 }
 
-// Spawn adds a vehicle at a named spawn point.
+// Spawn adds a vehicle at a named spawn point (moved to the nearest good
+// place if the point itself is too steep, soft or blocked: env.SafeSpawn).
 func (w *World) Spawn(defID, spawnName string) (int32, error) {
-	s := w.Env.SpawnByName(spawnName)
+	s := w.Env.SafeSpawn(w.Env.SpawnByName(spawnName))
 	return w.SpawnAt(defID, s.Pos, s.Yaw)
 }
 
@@ -232,6 +233,11 @@ type item struct {
 	body *softbody.Body
 }
 
+// boxContactDepth limits how far behind a face a cargo box's contact reaches.
+const boxContactDepth = 0.12
+
+func (it *item) isBox() bool { return it.deb != nil && it.deb.Cargo && it.deb.Name == CargoBox }
+
 func (it *item) asleep() bool {
 	if it.vs != nil {
 		return it.vs.asleep
@@ -327,6 +333,8 @@ func (w *World) runIsland(items []*item, joints []*joint, n int, dt float64) {
 					case ghosted(a, b):
 					case a.veh != nil && b.veh != nil, a.dum != nil || b.dum != nil:
 						softbody.CollideBodies(a.body, b.body)
+					case a.isBox() || b.isBox(): // a light load: shallow contacts (see CollideShallow)
+						softbody.CollideShallow(a.body, b.body, boxContactDepth)
 					default: // debris involved
 						softbody.CollideSurfaces(a.body, b.body)
 					}
@@ -350,6 +358,13 @@ func (w *World) runIsland(items []*item, joints []*joint, n int, dt float64) {
 			}
 			b.Integrate(dt)
 			b.CollideStatic(e)
+			if it.isBox() { // the bed's walls hold the load in (vehicle.ContainCargo)
+				for _, h := range items {
+					if h.veh != nil && h.veh.ID == it.deb.Owner {
+						h.veh.ContainCargo(b, dt)
+					}
+				}
+			}
 		}
 	}
 }

@@ -150,8 +150,20 @@ func (w *World) afterStep(span float64) {
 			w.events = append(w.events, Event{Kind: "exploded", Vehicle: v.ID})
 		}
 	}
-	if len(w.debris) > MaxDebris {
-		w.debris = w.debris[len(w.debris)-MaxDebris:]
+	if len(w.debris) > MaxDebris { // the oldest wreckage goes first; a load in transit stays
+		drop := len(w.debris) - MaxDebris
+		keep := w.debris[:0]
+		for _, d := range w.debris {
+			if drop > 0 && !d.Cargo {
+				drop--
+				continue
+			}
+			keep = append(keep, d)
+		}
+		if len(keep) > MaxDebris {
+			keep = keep[len(keep)-MaxDebris:]
+		}
+		w.debris = keep
 	}
 	// Drop a grab whose object no longer exists.
 	if g := w.grab; g != nil {
@@ -329,12 +341,67 @@ func (w *World) loadTipper(id int32) int {
 	return len(spots)
 }
 
-// rockBody is a lump of rock: a slightly irregular braced box.
+// LoadCargo puts n cargo boxes (edge 2·half, kg each) into a vehicle's
+// open bed and returns their ids. Each box is its own soft body: boxes
+// ride on the bed floor, slide, tip, collide with each other and the bed,
+// and fall out if the driver is careless. Any earlier boxes of this
+// vehicle are removed.
+func (w *World) LoadCargo(id int32, n int, half, kg float64) []int32 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	v := w.find(id)
+	if v == nil {
+		return nil
+	}
+	keep := w.debris[:0]
+	for _, d := range w.debris {
+		if !(d.Cargo && d.Owner == id && d.Name == CargoBox) {
+			keep = append(keep, d)
+		}
+	}
+	w.debris = keep
+	var ids []int32
+	for _, p := range v.BedSpots(n, half) {
+		w.nextObj++
+		b := rockBody(p, half, kg, v.Frame.Q, -1)
+		for k := range b.Nodes {
+			b.Nodes[k].Friction = 0.5                 // cardboard on steel
+			b.Nodes[k].Radius = vehicle.BoxNodeRadius // the box's corners, not a rounded lump
+		}
+		w.debris = append(w.debris, &Debris{ID: w.nextObj, Owner: id, Name: CargoBox, Cargo: true, Body: b, separated: true})
+		ids = append(ids, w.nextObj)
+	}
+	w.sleepOf(v).wake()
+	return ids
+}
+
+// CargoBox names the cargo boxes LoadCargo puts in a bed.
+const CargoBox = "box"
+
+// CargoOf returns the positions of a vehicle's remaining cargo boxes by id
+// (boxes removed from the world are missing).
+func (w *World) CargoOf(owner int32) map[int32]Vec3 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := map[int32]Vec3{}
+	for _, d := range w.debris {
+		if d.Cargo && d.Owner == owner && d.Name == CargoBox {
+			out[d.ID] = d.Body.CenterOfMass()
+		}
+	}
+	return out
+}
+
+// rockBody is a lump of rock: a slightly irregular braced box (a seed < 0
+// gives a regular box: cargo).
 func rockBody(c Vec3, half, kg float64, q Quat, seed int) *softbody.Body {
 	b := softbody.NewBody(int(vehicle.NumParts))
 	b.DepthMax = 0.8 * half // a node pushed into the rock never "touches" its far side
 	m := kg / 8
 	jit := func(k int) float64 { // 0.85..1.15, fixed per rock and corner
+		if seed < 0 {
+			return 1
+		}
 		return 0.85 + 0.3*math.Abs(math.Mod(math.Sin(float64(seed*13+k)*12.9898)*43758.5453, 1))
 	}
 	for k := 0; k < 8; k++ {
@@ -380,6 +447,31 @@ func (w *World) VehicleAsleep(id int32) bool {
 	if v := w.find(id); v != nil {
 		s := w.sleepOf(v)
 		return s.asleep && !s.kinematic // a kinematic vehicle still moves
+	}
+	return false
+}
+
+// SimulatedVehicles counts the vehicles whose physics runs (neither asleep
+// nor moved kinematically by their owner).
+func (w *World) SimulatedVehicles() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := 0
+	for _, v := range w.vehicles {
+		if s := w.sleepOf(v); !s.asleep && !s.kinematic {
+			n++
+		}
+	}
+	return n
+}
+
+// VehicleKinematic reports whether a vehicle is moved by its owner (distant
+// traffic gliding along its lane) instead of being simulated.
+func (w *World) VehicleKinematic(id int32) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if v := w.find(id); v != nil {
+		return w.sleepOf(v).kinematic
 	}
 	return false
 }

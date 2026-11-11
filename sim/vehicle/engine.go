@@ -8,11 +8,15 @@ import (
 )
 
 // Engine bays: every combustion vehicle gets a visible engine built from
-// decor. The engine itself rides on the two engine mass nodes, so it shakes
-// on its mounts and is shoved back in a frontal crash exactly as the
-// simulated engine mass is; the radiator rides on the radiator node and the
-// battery, reservoirs and brake booster on the body. It is seen once the
-// hood is torn off (interaction mode, crashes). Decor has no physics.
+// decor over its physical components (enginephys.go). Each piece of decor
+// rides on the component it belongs to: the pan on the oil pan nodes, the
+// block on the block, the head and valve cover on the cylinder head, the
+// manifold on the intake. So the engine shakes on its mounts, is shoved
+// back in a frontal crash, and shows a head knocked askew or a pan pushed
+// in, exactly as the soft body does. The radiator rides on the radiator
+// node and the battery, reservoirs and brake booster on the body. It is
+// seen once the hood is torn off (interaction mode, crashes). Decor itself
+// has no physics.
 //
 // The layout follows the engine type, read from the engine's name:
 // straight-six, V8, twin-turbo V6, transverse turbodiesel four, or a small
@@ -41,7 +45,15 @@ type eng struct {
 	l   float64 // block length along x'
 	h   float64 // height from the pan to the top of the engine
 	fan bool    // belt-driven fan at the front
+	// The engine type (engineStyle) and the kits that carry the decor of
+	// each physical component: block, heads (per bank), pan and intake.
+	style      string
+	kb, kp, ki kit
+	kh         [2]kit
 }
+
+// on selects the kit the following decor is mounted on.
+func (e *eng) on(k kit) { e.k = k }
 
 func (e *eng) at(p Vec3) Vec3 { return e.o.Add(e.q.Rotate(V(p.X, p.Y*e.sw, p.Z))) }
 
@@ -92,12 +104,12 @@ func (bb *BodyBuild) engineBay(def *Def) {
 	if len(bb.Engine) < 2 || def.Powertrain.Engine.Electric {
 		return
 	}
-	bb.engineBlock(def) // the engine as a stiff soft-body block (enginephys.go)
 	sh := bb.shape
 	last := len(bb.sts) - 1
 	ex := def.EngineX
 	st := &bb.sts[bb.stationIndex(ex)]
 	e := &eng{k: bb.kit(bb.anchor(bb.Engine[0], bb.Engine[1], st.T[0])), q: QuatIdent, sw: 1}
+	e.kb, e.kp, e.ki, e.kh = e.k, e.k, e.k, [2]kit{e.k, e.k}
 	style := engineStyle(def.Powertrain.Engine.Name)
 	cover, accent := engineColors(def.Look.Interior)
 
@@ -107,11 +119,18 @@ func (bb *BodyBuild) engineBay(def *Def) {
 		if style == "i6d" {
 			n, l, tall, diesel = 6, 1.15, 0.75, true
 		}
-		zb := math.Max(0.13, sh.FloorZ-0.02-tall)
+		// The oil pan keeps some ground clearance: under a low floor the
+		// engine is a flatter underfloor unit.
+		zb := math.Max(0.18, sh.FloorZ-0.02-tall)
 		// Seen from the side just ahead of the rear wheels (the mass node
 		// may sit over the axle).
 		ex = math.Max(ex, -sh.Wheelbase/2+def.Rear.Radius+0.25+l/2)
 		e.o, e.l, e.h = V(ex, 0, zb), l, sh.FloorZ-0.02-zb
+		e.style = "twin"
+		if diesel {
+			e.style = "i6d"
+		}
+		bb.engineBlock(def, e) // the physical engine (enginephys.go)
 		e.inline(n, colAlu, colAlu, cover, diesel)
 		// A small radiator beside it, and the exhaust running back.
 		bk := bb.kit(bb.stationAnchor(ex, false))
@@ -133,36 +152,48 @@ func (bb *BodyBuild) engineBay(def *Def) {
 	e.h = h
 	var throttle Vec3 // where the intake tube meets the engine (local)
 	airbox := true
+	// The engine's size and orientation: the physics and the decor share it.
 	switch style {
 	case "i6":
 		e.l = math.Min(0.78, 2*(ex-fire))
 		e.o, e.fan = V(ex, 0, zb), true
-		e.inline(6, colIron, colAlu, cover, false)
 		throttle = V(e.l*0.42, 0.27, 0.68*h)
 	case "v8":
 		e.l = math.Min(0.66, 2*(ex-fire))
 		e.o, e.fan = V(ex, 0, zb), true
-		e.vee(8, colIron, cover, accent, true)
 		airbox = false // carburettor under a round air cleaner
 	case "v6tt":
 		e.l = math.Min(0.52, 2*(ex-fire))
 		e.o = V(ex, 0, zb)
-		e.vee(6, colAlu, colCarbon, accent, false)
 		airbox = false // the turbos breathe through the intercooler pipes
 	case "i6d": // longitudinal truck diesel
 		e.l = math.Min(1.2, 2*(ex-fire))
 		e.o, e.fan = V(ex, 0, zb), true
-		e.inline(6, colIron, colAlu, cover, true)
 		throttle = V(e.l*0.42, 0.27, 0.68*h)
 	case "i4d": // transverse: crank across the car, intake to the front
 		depth := radX - 0.04 - fire
 		cx := fire + depth/2
 		e.o, e.l, e.q = V(cx, 0, zb), 0.5, QuatFromYaw(-math.Pi/2)
 		e.sw = math.Min(1, (depth/2)/0.33)
-		e.inline(4, colIron, colAlu, cover, true)
-		e.box(V(-e.l/2-0.14, 0, 0.36*h), V(0.14, 0.15, 0.2*h), QuatIdent, colAlu) // gearbox
 		throttle = V(-e.l*0.3, 0.3, 0.7*h)
 	}
+	e.style = style
+	bb.engineBlock(def, e) // the physical engine (enginephys.go)
+	switch style {
+	case "i6":
+		e.inline(6, colIron, colAlu, cover, false)
+	case "v8":
+		e.vee(8, colIron, cover, accent, true)
+	case "v6tt":
+		e.vee(6, colAlu, colCarbon, accent, false)
+	case "i6d":
+		e.inline(6, colIron, colAlu, cover, true)
+	case "i4d":
+		e.inline(4, colIron, colAlu, cover, true)
+		e.on(e.kb)
+		e.box(V(-e.l/2-0.14, 0, 0.36*h), V(0.14, 0.15, 0.2*h), QuatIdent, colAlu) // gearbox
+	}
+	e.on(e.kb)
 
 	// Radiator behind the grille, on the radiator support.
 	rk := bb.kit(bb.anchor(bb.Radiator, s1.T[0], s1.T[1]))
@@ -284,6 +315,8 @@ func engineColors(interior string) (cover, accent [3]float32) {
 	switch interior {
 	case "vintage":
 		return V3c(0.45, 0.05, 0.03), V3c(0.6, 0.6, 0.62)
+	case "classic": // turquoise valve covers, as the factory painted them
+		return V3c(0.2, 0.55, 0.55), V3c(0.8, 0.8, 0.78)
 	case "work":
 		return V3c(0.75, 0.22, 0.02), V3c(0.7, 0.7, 0.72)
 	case "offroad":
@@ -333,8 +366,11 @@ func (e *eng) frontEnd(width float64) {
 // inline builds an inline engine with n cylinders.
 func (e *eng) inline(n int, block, head, cover [3]float32, diesel bool) {
 	l, h := e.l, e.h
-	e.box(V(0, 0, 0.09*h), V(l*0.42, 0.13, 0.09*h), QuatIdent, colBlack)  // oil pan
-	e.box(V(0, 0, 0.4*h), V(l/2, 0.17, 0.22*h), QuatIdent, block)         // block
+	e.on(e.kp)
+	e.box(V(0, 0, 0.09*h), V(l*0.42, 0.13, 0.09*h), QuatIdent, colBlack) // oil pan
+	e.on(e.kb)
+	e.box(V(0, 0, 0.4*h), V(l/2, 0.17, 0.22*h), QuatIdent, block) // block
+	e.on(e.kh[0])
 	e.box(V(0, 0, 0.7*h), V(l*0.48, 0.15, 0.08*h), QuatIdent, head)       // cylinder head
 	e.box(V(-0.01, 0, 0.84*h), V(l*0.44, 0.12, 0.06*h), QuatIdent, cover) // valve cover
 	e.cyl(V(l*0.22, 0.05, 0.92*h), V(0, 0, 1), 0.03, 0.02*h, colBlack)    // oil filler cap
@@ -346,11 +382,15 @@ func (e *eng) inline(n int, block, head, cover [3]float32, diesel bool) {
 		} else { // ignition coils
 			e.box(V(x, 0, 0.92*h), V(0.025, 0.03, 0.025*h), QuatIdent, colBlack)
 		}
-		e.box(V(x, 0.2, 0.68*h), V(0.028, 0.06, 0.03), QuatIdent, colAlu)   // intake runner
+		e.on(e.ki)
+		e.box(V(x, 0.2, 0.68*h), V(0.028, 0.06, 0.03), QuatIdent, colAlu) // intake runner
+		e.on(e.kh[0])
 		e.pipe(V(x, -0.15, 0.66*h), V(x*0.6, -0.25, 0.4*h), 0.024, colRust) // exhaust
 	}
+	e.on(e.ki)
 	e.box(V(0, 0.27, 0.68*h), V(l*0.4, 0.05, 0.07*h), QuatIdent, colAlu) // intake plenum
-	e.pipe(V(0, -0.25, 0.4*h), V(-l*0.5, -0.22, 0.08*h), 0.04, colRust)  // collector
+	e.on(e.kb)
+	e.pipe(V(0, -0.25, 0.4*h), V(-l*0.5, -0.22, 0.08*h), 0.04, colRust) // collector
 	e.pipe(V(l*0.1, -0.19, 0.55*h), V(l*0.1, -0.2, 0.86*h), 0.006, colYellow)
 	e.cyl(V(l*0.1, -0.2, 0.88*h), V(1, 0, 0), 0.015, 0.004, colYellow) // dipstick handle
 	if diesel {                                                        // turbocharger on the exhaust side
@@ -359,16 +399,20 @@ func (e *eng) inline(n int, block, head, cover [3]float32, diesel bool) {
 		e.cyl(t.Add(V(0.08, 0, 0)), V(1, 0, 0), 0.06, 0.03, colAlu)
 		e.pipe(t.Add(V(0.1, 0, 0.05)), V(l*0.3, 0.27, 0.68*h), 0.035, colBlack)
 	}
+	e.on(e.kb)
 	e.frontEnd(0.17)
 }
 
 // vee builds a V engine with n cylinders (n/2 per bank).
 func (e *eng) vee(n int, block, cover, accent [3]float32, carb bool) {
 	l, h := e.l, e.h
+	e.on(e.kp)
 	e.box(V(0, 0, 0.08*h), V(l*0.42, 0.15, 0.08*h), QuatIdent, colBlack) // oil pan
-	e.box(V(0, 0, 0.36*h), V(l/2, 0.2, 0.2*h), QuatIdent, block)         // block
+	e.on(e.kb)
+	e.box(V(0, 0, 0.36*h), V(l/2, 0.2, 0.2*h), QuatIdent, block) // block
 	per := n / 2
-	for _, s := range []float64{1, -1} {
+	for bank, s := range []float64{1, -1} {
+		e.on(e.kh[bank])
 		q := QuatFromAxisAngle(V(1, 0, 0), -s*0.65) // banks lean outward
 		e.box(V(0, s*0.17, 0.62*h), V(l*0.47, 0.08, 0.07*h), q, block)
 		e.box(V(-0.01, s*0.21, 0.72*h), V(l*0.44, 0.06, 0.05*h), q, cover)
@@ -388,6 +432,7 @@ func (e *eng) vee(n int, block, cover, accent [3]float32, carb bool) {
 			e.pipe(t.Add(V(0.1, 0, 0)), V(l/2+0.25, s*0.3, 0.3*h), 0.035, colAlu)
 		}
 	}
+	e.on(e.ki)
 	e.box(V(0, 0, 0.72*h), V(l*0.4, 0.12, 0.08*h), QuatIdent, colAlu) // intake manifold
 	if carb {
 		e.cyl(V(0, 0, 0.86*h), V(0, 0, 1), 0.2, 0.05*h, accent)            // round air cleaner
@@ -399,5 +444,6 @@ func (e *eng) vee(n int, block, cover, accent [3]float32, carb bool) {
 			e.box(V(0, s*0.12, 0.9*h), V(l*0.4, 0.025, 0.012), QuatIdent, accent)
 		}
 	}
+	e.on(e.kb)
 	e.frontEnd(0.2)
 }

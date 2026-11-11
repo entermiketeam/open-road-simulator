@@ -69,17 +69,24 @@ var (
 )
 
 const (
-	spawnMin    = 70.0  // never spawn closer to the player than this (m)
-	spawnMax    = 420.0 // or further
-	despawnAt   = 560.0 // cars further than this are removed
-	wreckHide   = 120.0 // wrecks and stuck cars are removed beyond this
-	spawnEvery  = 0.35  // s between spawns
-	physicsNear = 180.0 // gliding cars closer than this are simulated again
-	physicsFar  = 220.0 // simulated cars further than this start gliding
-	physicsMin  = 90.0  // closer than this a car is always simulated
+	spawnMin   = 70.0  // never spawn closer to the player than this (m)
+	spawnMax   = 420.0 // or further
+	despawnAt  = 560.0 // cars further than this are removed
+	wreckHide  = 120.0 // wrecks and stuck cars are removed beyond this
+	spawnEvery = 0.35  // s between spawns
+	// Physics level of detail. A traffic car runs its full soft-body physics
+	// only where it could soon touch the player (or something the player
+	// sees up close): nearer than physicsMin, or closing in so fast that it
+	// would get there within physicsLead seconds. Everywhere else it glides
+	// along its lane (same driver: lanes, lights, gaps, overtaking), which
+	// costs next to nothing. physicsHyst keeps a car from flickering
+	// between the two.
+	physicsMin  = 40.0 // closer than this a car is always simulated
+	physicsLead = 3.0  // s of closing speed added to that
+	physicsHyst = 20.0 // m of hysteresis before a simulated car glides again
 	// MaxSimulated is how many traffic cars nearest the player get full
 	// physics beyond physicsMin; the rest glide.
-	MaxSimulated = 6
+	MaxSimulated = 4
 )
 
 // Manager runs the traffic of one world.
@@ -91,6 +98,7 @@ type Manager struct {
 	rng    *rand.Rand
 	spawnT float64
 	t      float64
+	focusV Vec3 // the player's velocity (for the physics level of detail)
 	// Stats for the HUD and tests.
 	Spawned, Removed int
 }
@@ -196,6 +204,8 @@ func (m *Manager) Update(dt float64, focus Vec3, player int32) {
 		return
 	}
 	scene := m.snapshot(player)
+	m.focusV = Vec3{}
+	m.w.With(player, func(v *vehicle.Vehicle) { m.focusV = v.Frame.V })
 	// The nearest MaxSimulated cars may be simulated; the rest glide when
 	// far enough away.
 	type cd struct {

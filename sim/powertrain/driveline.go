@@ -90,7 +90,9 @@ type Powertrain struct {
 	ClutchEngage float64
 	ClutchTorque float64 // last transmitted torque at the clutch (N·m)
 	Shifting     bool
+	Refused      int // downshifts refused because they would over-rev the engine
 
+	lastShaft   float64 // driveshaft speed at the last step (over-rev check)
 	shiftTimer  float64
 	pendingGear int
 	sinceShift  float64
@@ -131,6 +133,16 @@ func (p *Powertrain) RequestGear(g int) {
 	}
 	if g == p.Gear && !p.Shifting {
 		return
+	}
+	// Over-rev protection: a downshift that would spin the engine past its
+	// limiter at this road speed is refused (the gearbox stays put), as
+	// modern gearboxes do. Engaging first at motorway speed used to drive
+	// the engine to tens of thousands of rpm and wreck it.
+	if g > 0 && p.lastShaft != 0 && !p.Spec.Engine.Electric {
+		if rpm := math.Abs(p.Ratio(g)*p.lastShaft) / RPMToRad; rpm > p.Spec.Engine.LimiterRPM*1.02 && g < p.target() {
+			p.Refused++
+			return
+		}
 	}
 	p.pendingGear = g
 	p.Shifting = true
@@ -187,6 +199,7 @@ func (p *Powertrain) Step(dt float64, w []Wheel, in Inputs) {
 	s := p.Spec
 	p.assignWeights(w)
 	p.sinceShift += dt
+	p.lastShaft = shaftOmega(w)
 
 	// --- Gear changes.
 	if p.Shifting {
@@ -254,6 +267,12 @@ func (p *Powertrain) Step(dt float64, w []Wheel, in Inputs) {
 	p.updateLockTorques()
 	ie := s.Engine.Inertia
 	capC := s.ClutchTorque * p.ClutchEngage * dt
+	// Slipper clutch: if the wheels drag the engine past its limiter (down
+	// a hill in a low gear, or landing from a jump), the clutch slips
+	// instead of spinning the engine apart.
+	if over := p.Engine.RPM() - s.Engine.LimiterRPM*1.08; over > 0 && !s.Engine.Electric {
+		capC *= Clamp(1-over/(s.Engine.LimiterRPM*0.1), 0.05, 1)
+	}
 	coupled := ratio != 0 && capC > 0
 	for it := 0; it < 8; it++ {
 		if coupled {

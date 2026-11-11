@@ -42,6 +42,7 @@ performance.
 | Surfaces | Asphalt, concrete, dirt, gravel, grass, mud and sand. Grip, slip behavior and rolling resistance differ per surface. Loose surfaces add small-scale bumps that the suspension feels. |
 | Powertrain | Torque curve, engine friction and braking, idle controller, rev limiter, launch clutch or converter creep, manual and automatic gearboxes with a shift schedule, and FWD/RWD/AWD with open, locked or torque-sensing LSD differentials (front, rear and center). Clutch, diffs and brakes are solved as clamped velocity constraints, so the driveline stays stable even locked in first gear. |
 | Damage | Per-part plastic work and broken beams for every panel and the structure: bumpers, hood, trunk / tailgate, roof and pillars, four doors, fenders, quarters, the **chassis** in three zones (front rails and crumple zone, the cabin floor and sills, rear rails), engine and radiator. Doors, hood and trunk are separate two-layer panels that dent on their own; fenders and quarters are body skin that dents apart from the rails. **Contact stops** keep the exterior out of the interior: a door skin can dent in about 7 cm, then bears on the cabin cross structure; the hood crumples down onto the engine block. The structure report measures chassis bend and cabin intrusion. Consequences: a bent front chassis bends the steering rack (less lock), a crushed door jams (you climb out the other side), crushed bodywork pressed onto a tyre rubs and slows it (and can cut it), a hood whose latch has torn blows open at speed. Wheel corners track bent arms (toe/camber), spring and damper damage, flats and collapse. A damaged radiator leaks coolant, the engine overheats, loses power and misfires, and can eventually seize. |
+| Engine | The engine is its own soft-body assembly, sized and laid out from each vehicle's engine (inline-six, V8, twin-turbo V6, transverse or truck diesel, cab-over twin) and built from separate components with their own mass and material: an iron or aluminium **block**, one **cylinder head** per bank bolted to the deck by breakable head-bolt/gasket beams, a thin steel **oil pan** (the engine's lowest part), an **intake manifold**, and a crushable **radiator** core on the nose. Contact stops carry the crash into them: the bumper drives back into the radiator, the radiator and nose into the block's front face, the upper nose into the heads and intake, the block into the firewall, the hood down onto the heads; the pan meets the ground. Each component's damage is its own plastic work and broken beams, so it depends on how hard and where the engine is hit. Consequences: a holed radiator or a blown head gasket loses coolant (steam, overheating); a bent head or lifted gasket loses compression (misfire, less power); a cracked intake leaks air (misfire, less power); a cracked block or a dented or torn-off pan leaks oil, and an engine run dry wears and seizes. The engine decor rides on the component it belongs to, so a head knocked askew or a pan pushed in shows. |
 | Collisions | Nodes collide with the terrain and static props (boxes, ramps, walls, trees, poles). Vehicles collide with each other via nodes against skin triangles plus volumetric node spheres. |
 | Multithreading | Each frame, vehicles that can't touch are split into islands. Each island runs all its substeps on its own goroutine, so there is no per-substep barrier. The results are bit-identical to stepping each vehicle alone. |
 
@@ -55,6 +56,7 @@ performance.
 | `suv` | Ridgeback 4x4 | Solid axles with 30 cm travel, AWD with LSD center and rear, mud tires |
 | `van` | Courier Van | FWD diesel, tall, rolls a lot, thin panels |
 | `sparrow` | Sparrow Microtruck | Three-wheel cab-over microtruck: 650 kg, 0.66 L twin, one front wheel; agile, twitchy and tippy |
+| `relic` | Halcyon '58 Saloon | Late-1950s two-door: soft springs, 3.4 L iron six, three-speed automatic, skinny tyres, drum brakes. Locked until the Campaign is complete |
 
 The **Sparrow** is a light three-wheeler with a box-shaped front: a short
 flat hood, an upright square fascia with a slatted grille between square
@@ -104,6 +106,285 @@ This starts the Go simulation and opens `http://localhost:8080`. The
 browser renders the world with WebGL and sends your controls to Go. You only
 need Go installed; there is no C++ and nothing else to download. Press
 **Ctrl+C** in the terminal to quit. (Code: `sim/cmd/orplay`.)
+
+### Campaign mode
+
+When the game opens you choose **Campaign** or **Free Roam** (the
+Campaign is also in the Tab menu, and `http://localhost:8080/#campaign`
+opens it directly). Four missions, played in order, tell the story of the
+Halcyon '58:
+
+| # | Mission | Vehicle | Goal |
+|---|---|---|---|
+| 1 | Cargo Delivery | Sparrow Microtruck without its cage | Drive 16 loose cardboard boxes from the village to the industrial depot. Each box is its own soft body: they slide, stack, collide with each other and the bed, and bounce out on bumps. At least 12 must arrive; three stars with at most one lost. |
+| 2 | **Parts Run** (new) | Hauler 1500 | The depot foreman, pleased with the delivery, hands over what the Halcyon's owner has hunted for years: original parts for the old saloon. Six crates loose in the Hauler's bed, from the depot to Mira's restoration garage downtown, before it closes in five minutes. At least five must arrive; three stars for every crate in under 2:30. |
+| 3 | Checkpoint Challenge | Halcyon '58 Saloon (lent) | Drive through eight glowing arches in order: round four city blocks, out on the west road, over the river bridge and down a country road. The HUD shows `CHECKPOINT n/8` and points to the next arch. An arch counts only when the car passes through it forwards, within its width, and only when it is the next one; driven-through arches turn green. |
+| 4 | **Homecoming** (new) | Halcyon '58 Saloon (restored, lent) | Night. Take the restored Halcyon from Mira's garage back to its owner in the village, through nine arches: out of the city, over the river bridge, down the country road. Keep the damage under 10 % or the mission fails (the HUD shows it); three stars under 3 % and 2:30. |
+
+Stars (up to 3 per mission) depend on the load delivered, the time and, in
+Homecoming, the damage; progress, stars and personal bests are saved, and
+finished missions can be replayed. New achievements: *Parts Runner* (every
+crate) and *Mint Condition* (Homecoming under 3 % damage). The
+**Halcyon** is locked in free roam (it can't be spawned, entered or carried
+over by changing map) until Homecoming is won; then it is yours. A save from
+before the new missions keeps everything: missions already done stay open
+and a Halcyon already earned stays yours. A failed or abandoned mission puts
+you back in the Meridian. Records of earlier campaign missions are removed
+from old save files.
+
+### Tasks and achievements
+
+* **Tasks** (Tab → Tasks, or the main menu): every map has its own board,
+  built from the map itself: drive to its furthest named places, reach a
+  speed its roads allow, cover 2 km, refuel at one of its petrol stations,
+  clear its table-top jump, or stop from 80 km/h within 40 m. (The old
+  drift task is gone, and its saved records are no longer shown.) The objective shows on the HUD; tasks complete
+  automatically, are saved with their best time and can be repeated.
+* **Achievements** (main menu or Tab): driving achievements (distance, top
+  speed, air time, maps explored, a wreck, fuel pumped, tasks done), the
+  campaign's and the secret ones. Each is checked against the simulation,
+  announced once when earned and saved; the page shows how far along you are.
+
+### Challenges
+
+Tab → Challenges, or the main menu (`#challenges` opens the page). Each
+challenge loads its map, gives you its car on the start line and saves
+your best time and medal (bronze, silver, gold). Recovering the car ends the
+run. There are no drift challenges.
+
+| Challenge | Map, car | Goal | Gold |
+|---|---|---|---|
+| Circuit Time Attack | Circuit, Vanta GT | One lap from the grid through the arches placed every 380 m round the track. | under 2:10 |
+| Quarter Mile | Drag strip, Hauler 1500 V8 | 402 m from a standing start; the clock starts when the car moves; split at 201 m. | under 16.3 s |
+| Mountain Pass Race | Mountain, Kestrel KX Classic | Race a rival up the serpentine from the valley to the top arch. The rival is a ghost car on the HUD and in the world, driving the pass at a quick, tidy pace. Arrive first to win; your lead decides the medal. | lead over 10 s |
+
+### Nitro and hazard lights
+
+* **Nitro: ` (the Ё key on a Russian layout).** Switches the nitro on or
+  off. While it is on and you are on the throttle, the engine makes 60 %
+  more torque, so the car really accelerates harder (it goes through the
+  normal powertrain and tyres). A bottle lasts about 6 s of boost and
+  refills over about 45 s while switched off; an empty bottle switches
+  itself off. Electric motors have none. You see blue flames from the
+  exhaust and a nitro bar on the dashboard. On Mac keyboards, where the
+  Ё key reports itself differently (IntlBackslash), it works too. The
+  "Nitro ON / off" message appears on the left, under the vehicle panel,
+  so it no longer covers the controls help (status messages, toasts and the
+  achievement pop-up all moved clear of it).
+* **Hazard lights: ' (the Э key).** Every turn signal blinks together, at
+  any speed, parked or driving, until you press it again (or a turn signal
+  key). The dashboard shows both arrows. It's a client-side light: other
+  cars' state is not saved.
+
+### Missions
+
+Tab → 🗺 Missions, or the main menu (`#jobs` opens the page): nine
+standalone missions, each with its own briefing, goals and reward, its
+own vehicle and map. Routes follow the maps' real roads: glowing arches
+count when driven through in order; a stop zone needs you to stand still
+for a moment. Stars come from the time (and the cargo); records are saved
+and every mission can be replayed.
+
+| Mission | Kind | Vehicle, map | Goals | Reward |
+|---|---|---|---|---|
+| Market Morning | Delivery | Hauler 1500, Open World | Ten loose crates from the village farm to the city market; at least 8 must arrive. | Harvest Orange paint, *Market Gardener* |
+| Rush Hour Courier | City | Pico hatchback, City | Stop at four addresses in order within 4:00. | Courier Yellow paint, *Signed For* |
+| Three-Wheel Trial | Three wheels | Sparrow, Off-road park | Every arch of the long dirt trail without rolling it. | Sparrow Teal paint, *Tripod* |
+| Beat the Clock | Time trial | Vanta GT, Metro City | 1.8 km of expressway within 1:15. | Chrono Silver paint, *Against the Clock* |
+| Valley Express | Long route | Ridgeback 4x4, Open World | Three stages: forest track, ridge trail, north road to the city. | Valley Green paint, *Long Hauler* |
+| Emergency Call | City | Sentinel fire engine, Metro City | Reach the fire and stop at the scene within 2:00. | Signal Red paint, *First Responder* |
+
+The paints are chosen in Tab → Cosmetics.
+
+**The Arden missions** are played in order, and finishing all three earns
+the **Arden Vireo** (sedan, estate and hatchback) for free roam; the first
+one also earns the black Vireo V6 on its own:
+
+1. **Escape**: you're in the *Hauler 1500 'Rust Bucket'*, a thirty-year-old
+   pickup with faded paint and rust everywhere but a breathed-on V8, and the
+   black *Arden Vireo V6 'Shadow'* (an early-2000s sedan) is after you. Get
+   out of the industrial estate, through the city and up the forest track
+   to the finish. The sedan is a full soft-body car driven by a determined
+   driver: it follows the road at the speed the bends allow, closes in on
+   the straights and sits on your tail; it can be outrun, shaken off,
+   crashed or left stuck (then it rejoins the road behind you). If it stays
+   within 6 m of you for 3 seconds you're caught and the mission fails;
+   reach the finish and the black sedan is unlocked in your garage. (This
+   replaces the earlier first Arden missions, the flatbed crate delivery
+   and The Last Train; their old save records are removed.)
+2. **Three-Wheeled Adventure**: the Sparrow up the old airstrip road and
+   along the new depot road, over the new river bridge, to the depot.
+3. **The Long Road**: 4.5 km of the motorway ring in the Meridian sedan,
+   in three stages.
+
+Cargo stays in a bed while the bed's walls hold it: a box can no longer
+slip through a pickup's tailgate or sides under hard acceleration, but it
+can still bounce out over the top, slide off a flatbed, or fall out once
+the tailgate is torn off.
+
+### Arden Vireo (sedan, estate, hatchback)
+
+A fictional early-2000s family car (1.8 L 16-valve four, front-wheel
+drive, four-speed automatic, 1210–1320 kg) in three bodies, each generated
+with its own geometry and soft-body structure: the **sedan** with a
+separate boot, the **estate** with a long roof, load bay, roof rails and
+tall lamps in the rear pillars, the **hatchback** with a short tail,
+raked tailgate and roof spoiler. Each body has its own grille (chrome
+oval, three-bar oval, black mesh) and interior trim (grey, two-tone beige,
+dark), swept clear-lens headlamps with projector bulbs, fog lamps, and its
+own tail lamps. Headlamps, indicators (the hazard lights too), brake and
+tail lamps work. The doors, bonnet, boot or tailgate, bumpers, lamps,
+mirrors, engine and the cabin's seats, dashboard and column are separate
+parts that bend, break and come off as in every other car. Locked until
+the three Arden missions are complete (the garage says so).
+
+**Arden Vireo V6 'Shadow'**: the sedan body in gloss black with
+blacked-out trim, a black mesh grille with a thin red line, a boot spoiler
+and black leather with red inserts; a 2.5 L V6, lowered sport suspension,
+wider tyres and bigger brakes. It is the pursuer in the Arden mission
+Escape, and yours (in the garage) once you have got away from it.
+
+### The new river bridge
+
+Open World has a new **depot road** from the village straight to the
+industrial depot. It crosses the river on its own bridge, so the Sparrow
+(and everything else) no longer has to ford the river and drown its
+engine on the way to the depot. Like all the map's bridges it is
+generated from the road: a concrete deck flush with the road at both ends,
+approach ramps and railings. **Every bridge now also stands on concrete
+piers** (a pair of columns under a cross beam every 9 m wherever the deck
+is well above the ground). The Cargo Delivery campaign mission is
+unchanged; the route now has a proper bridge.
+
+### Aircraft
+
+**F2** (or Tab → ✈ Fly the plane, or `http://localhost:8080/#fly`) puts the
+*Skylark trainer*, a light two-seat high-wing plane, at the start of the
+map's runway: the airstrip on **Open World**, otherwise the longest clear,
+straight paved road of at least 450 m with room to climb away beyond it
+(Metro City, Highway, Drag Strip and Circuit have one; the other maps
+don't). Your car stays where you left it, with the handbrake on.
+
+* **Controls:** W / S move the throttle lever (it stays where you put it);
+  ↓ pulls the nose up and ↑ pushes it down (as in a flight sim); A / D (or
+  ← / →) roll; Q / E rudder and nose-wheel steering; Space brakes; C changes
+  camera (chase, or the cockpit with its panel, seats, yokes and pilot);
+  Enter climbs out when stopped on the ground and gets back in beside the
+  plane; R puts a new plane on the runway.
+* **Flying:** full throttle, rotate at about 110 km/h, climb at around
+  150 km/h. Bank to turn. To land: power off, line up, come down gently,
+  flare just above the runway and brake. The *Aviator* achievement is for
+  taking off and landing in one piece.
+* **Soft body.** The plane is a node-and-beam soft body like the cars:
+  fuselage frames, the cabin, the engine on its mount, two wings (four
+  nodes per section, spar caps, a strut), tailplane, fin and three gear
+  legs, each part with its own beams and its own mounts. Collisions with
+  the ground, buildings, trees and props deform it through the node
+  contacts, and the damage follows the force: a normal landing leaves it
+  untouched, a hard one bends or breaks the gear legs, a wing tip caught on
+  the ground bends that wing, a dive into the ground crushes the cabin.
+  Parts can tear off (they fall away on their own). The HUD lists each
+  part's condition.
+* **Flight physics.** Lift from the angle of attack with a stall above 15°,
+  induced and parasitic drag, sideslip, pitch/roll/yaw moments with
+  damping, thrust that fades with speed; the forces are handed to the
+  structure as a rigid body's acceleration field, so an intact plane flies
+  cleanly. Damage changes how it flies: a bent wing loses lift and the
+  plane rolls towards it, a damaged tail loses pitch stability and elevator,
+  a damaged fin the rudder; a propeller strike or a wrecked engine stops
+  the engine. At the map's edge the plane is turned back. It doesn't
+  collide with cars.
+
+**Air traffic.** On every map but the proving ground and the haunted
+forest, aircraft (Skylarks and the twin-engined *Heron 40* commuter
+airliner) cross the sky now and then, high up, each on its own course,
+height and speed. **Every aircraft in the game is a soft body**: each
+flight is the same node-and-beam airframe as the player's plane, flown by
+its crew (an autopilot that holds course, height and speed through the
+controls). High in clear air its contact search is skipped, which keeps it
+cheap; anything low down or near buildings collides and deforms as usual.
+Very rarely (about one flight in 18, never twice within ten minutes, and
+only as it passes near you) one gets into trouble: an engine fire, a wing
+failure or a tail failure, chosen at random, applied as damage to that
+part of its airframe. A MAYDAY toast, then it spirals down, burning or
+smoking, hits the ground somewhere nearby and breaks up, its wings, tail
+and fuselage bending and tearing with the impact, and stays as a wreck for
+ten minutes.
+
+### Fixes in this update
+
+* **Sparrow (three-wheeler).** Its front is now **one full wheel** on the
+  centreline (it was drawn as two small wheels side by side); it is still
+  built as two halves at the same point so suspension, damage and
+  driveline work as before. It turns properly at town speeds: the steering
+  assist that keeps it from tipping now allows for the tyre's slip angle,
+  and instead of only a fixed cap it watches the cornering and the lean
+  actually measured and eases the lock off when the car leans hard. The
+  rear axle has a mild limited-slip differential: with the open one, the
+  inner rear wheel lifted in a corner spun up and slammed back down,
+  jerking the car about. Stability control, which braked a front half that
+  stood on the centreline (no effect), now brakes the whole front wheel
+  and cuts the power when the tail steps out; leaning hard, it brakes and
+  cuts the power before a wheel lifts far. And for every vehicle: a wheel
+  lying on its sidewall (the car on its side) no longer drives, brakes or
+  steers. A still-spinning wheel used to shove an overturned car round
+  and round, faster and faster, battering it. The physics step is fixed
+  (2000 Hz), so a low frame rate doesn't change it.
+* **Cargo.** Boxes resting in a bed (or on the boxes under them) are held
+  by static friction: their sliding against the bed dies away unless a
+  real jolt sets them moving. That hold followed the bed's rotation without
+  pushing back on the vehicle, which made a turning microtruck spin itself
+  up, so it now pushes nothing back. An overturned bed holds nothing (it
+  used to grab boxes lying on the ground beside it). Tested along the new
+  depot road with the world stepped in 0.1 s chunks (a 10 FPS lag): 14 of
+  16 boxes arrive. Three stars in Cargo Delivery now allow one lost box.
+* **The depot road** had a village fence across it and ran into the
+  industrial estate's warehouse wall; the fences and hay bales now leave
+  gaps where roads run, and the road joins the estate's own access road.
+* **Engines.** Dropping into a low gear at speed no longer over-revs an
+  engine: that drove a 5.0 V8 to tens of thousands of rpm, wrecked it, and
+  the seized engine locked the driven wheels ("damage for no reason"). The
+  gearbox now refuses a downshift that would over-rev the engine (with a
+  message), and a slipper clutch lets go if the wheels drag the engine past
+  its limiter anyway. An engine swap now comes with a final drive matched
+  to the new engine's peak-power rpm, and a clutch strong enough for it.
+  Engines keep their own character: a weaker engine is still slower.
+* **Buildings.** Every pitched roof stood upside down (the two slabs
+  tilted the wrong way, a V with the eaves above the ridge); they now meet
+  at the ridge. Buildings and houses get windows: a row per storey of
+  framed, glazed windows on every wall.
+
+### Traffic performance
+
+Dense AI traffic used to slow the game down badly: every traffic car near
+the player ran its full soft-body physics at 2000 Hz, and every car's
+nodes were sent to the browser every frame. Now:
+
+* **Physics level of detail.** A traffic car runs its soft-body physics
+  only where it could soon touch you: within 40 m, or closing in fast
+  enough to get there within 3 seconds (at most four of them at once).
+  Every other car glides along its lane, driven by the same driver (lanes,
+  lights, gaps, overtaking, braking), which costs next to nothing; it
+  switches back to full physics well before it can reach you, so crashes
+  with traffic are as physical as ever.
+* **Network.** Gliding and parked cars keep their shape, so the frame
+  carries only their pose; the browser keeps each car's shape, rebuilds its
+  mesh only when its look changes, and draws it with one matrix. A browser
+  that lacks a shape asks for it and gets it in the next frame.
+
+Measured with 24 traffic cars on Open World (per 1/60 s of game time):
+physics 31.6 → 8.9 ms (what remains is the player's own car), frame
+handling 17.8 → 3.9 ms, so the game runs in real time again.
+
+### Bridges
+
+Where a road crosses a river the channel is carved into the terrain, so
+every bridge carries the road over the whole carved stretch: the deck
+follows the road's own path and height profile, rises into a gentle arch
+only where it would pass too close to the water, meets the road flush at
+both ends with a short approach ramp, and has railings. The ground is kept
+below the deck so no bank pokes through it. Every bridge is tested both ways
+at 30 km/h with the saloon, the low sports car and the three-wheeled Sparrow.
 
 ### What's in the sandbox
 
@@ -260,6 +541,9 @@ If vehicles or terrain render inside-out on your platform, enter
 | Intensity of the selected channel (0 = off, 9 = maximum; on the headlight channels 0 also switches them off) | 0–9 (top row or keypad) | |
 | Dump truck tipper: raise (green) / lower (red) | Get out, walk to the control panel on the left of the chassis and click the button | |
 | Turn signals left / right (press again to cancel) | Z / X | |
+| Hazard lights on / off | ' (Э) | |
+| Nitro on / off | ` (Ё) | |
+| Fly the plane (see *Aircraft*) | F2 | |
 | Horn (hold) | H | |
 | Ignition on / off | I | |
 | Park a crash target 15 m ahead | G | |
@@ -638,7 +922,13 @@ sim/                    Go module openroad/sim
   powertrain/           engine, clutch, gearbox, differentials
   env/                  terrain, surfaces, props, map generators
   vehicle/              body generator, wheels/suspension, vehicle defs, damage
-  world/                world stepping, islands, vehicle-vehicle contact
+  world/                world stepping, islands, vehicle-vehicle contact, cargo
+  campaign/             campaign missions, checkpoints, unlocks
+  challenges/           time trials and the mountain race
+  jobs/                 the Missions board and the Arden missions
+  aircraft/             soft-body aircraft, flight model, gear, air traffic
+  tasks/                per-map task board
+  career/               driving record and achievement conditions
   capi/                 C ABI (openroad.h) + cgo exports + C smoke test
   cmd/orsim/            headless scenarios, benchmark, PNG snapshots
 unreal/OpenRoad/        UE5 project

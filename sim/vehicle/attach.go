@@ -64,7 +64,7 @@ func (bb *BodyBuild) nearest(p Vec3, k int, cand []int32) []int32 {
 	if cand == nil {
 		for i := range bb.Body.Nodes {
 			pt := Part(bb.Body.Nodes[i].Part)
-			if !bb.attached[int32(i)] && pt != PartEngine && pt != PartRadiator {
+			if !bb.attached[int32(i)] && !engineBayPart(pt) {
 				consider(int32(i))
 			}
 		}

@@ -301,53 +301,317 @@ func (m *mapBuilder) free(x, y float64) bool {
 	return !m.occupied[j*m.n+i]
 }
 
-// bridges spans every road/river crossing with a deck and railings at road
-// level (the river channel is carved underneath).
+// Bridges. Where a road crosses a river, the river's channel and its
+// sloping banks are carved out of the terrain, so the road would drop into
+// a ditch (on high ground, into a canyon). A bridge carries the road over
+// the whole carved stretch: its deck follows the road's own path and
+// smoothed height profile from the last point where the road still lies on
+// untouched ground to the first one after the river, so it meets the road
+// flush at both ends; it is raised into a gentle arch only where the road
+// would pass too close to the water. A short approach ramp at each end
+// lies flush with the road and covers any seam. Railings run along the
+// deck, and along a ramp where the ground falls away beside it.
+
+// Bridge geometry.
+const (
+	bridgeDeck      = 0.25 // deck half-thickness (m)
+	bridgeRamp      = 5.0  // approach ramp length (m)
+	bridgeClear     = 0.8  // deck at least this far above the water (m)
+	bridgeRailH     = 1.0  // railing height (m)
+	bridgeLiftGrade = 0.04 // extra grade where the deck rises clear of the water
+	bridgeOverlap   = 0.3  // deck pieces overlap at bends (no gaps)
+	bridgePierGap   = 9.0  // spacing of the piers under a deck (m)
+)
+
+// slab adds a box whose top face's centre line runs from a to b (both on
+// the top surface), width w and half-thickness t, extended by ext beyond
+// both ends: it pitches with the grade from a to b.
+func (e *Environment) slab(a, b Vec3, w, t, ext float64, s SurfaceType, k PropKind) {
+	d := b.Sub(a)
+	h := math.Hypot(d.X, d.Y)
+	if h < 1e-3 {
+		return
+	}
+	yaw, pitch := math.Atan2(d.Y, d.X), math.Atan2(d.Z, h)
+	rot := QuatFromYaw(yaw).Mul(QuatFromAxisAngle(V(0, 1, 0), -pitch))
+	up := rot.Rotate(V(0, 0, 1))
+	c := a.Add(b).Scale(0.5).Sub(up.Scale(t))
+	e.AddBox(c, V(d.Len()/2+ext, w/2, t), rot, s, k)
+}
+
+// bridges spans every road/river crossing (see above).
 func (m *mapBuilder) bridges() {
+	e := m.e
 	for _, rv := range m.rivers {
+		hw := rv.width / 2
+		dist := func(p Vec3) float64 {
+			d := math.Inf(1)
+			for s := 0; s+1 < len(rv.pts); s++ {
+				dd, _ := segDist(p.X, p.Y, rv.pts[s], rv.pts[s+1])
+				d = math.Min(d, dd)
+			}
+			return d
+		}
 		for ri := range m.roads {
 			r := &m.roads[ri]
-			var span []Vec3
-			flush := func() {
-				if len(span) == 0 {
-					return
-				}
-				a, b := span[0], span[len(span)-1]
-				dir := b.Sub(a)
-				dir.Z = 0
-				l := dir.Len()
-				if l < 1e-3 {
-					span = nil
-					return
-				}
-				dir = dir.Scale(1 / l)
-				a, b = a.Sub(dir.Scale(5)), b.Add(dir.Scale(5))
-				l += 10
-				yaw := math.Atan2(dir.Y, dir.X)
-				q := QuatFromYaw(yaw)
-				c := a.Add(b).Scale(0.5)
-				z := (a.Z + b.Z) / 2
-				m.e.AddBox(V(c.X, c.Y, z-0.25), V(l/2, r.width/2+0.5, 0.25), q, Concrete, KindBridge)
-				side := V(-dir.Y, dir.X, 0)
-				for _, s := range []float64{1, -1} {
-					p := c.Add(side.Scale(s * (r.width/2 + 0.4)))
-					m.e.AddBox(V(p.X, p.Y, z+0.5), V(l/2, 0.12, 0.5), q, Concrete, KindRail)
-				}
-				span = nil
+			pts := r.pts
+			// carved: the road's ground has been cut away (or it is over water).
+			carved := func(i int) bool {
+				p := pts[i]
+				return dist(p) < hw*2.5+1 || math.Abs(e.Terrain.Height(p.X, p.Y)-p.Z) > 0.04
 			}
-			for _, p := range r.pts {
-				d := math.Inf(1)
-				for s := 0; s+1 < len(rv.pts); s++ {
-					dd, _ := segDist(p.X, p.Y, rv.pts[s], rv.pts[s+1])
-					d = math.Min(d, dd)
+			for i := 0; i < len(pts); i++ {
+				if dist(pts[i]) >= hw*1.3+2 {
+					continue
 				}
-				if d < rv.width/2*1.3+2 {
-					span = append(span, p)
-				} else {
-					flush()
+				j := i
+				for j+1 < len(pts) && dist(pts[j+1]) < hw*1.3+2 {
+					j++
+				}
+				i0, i1 := i, j
+				for n := 0; i0 > 0 && carved(i0) && n < 40; n++ {
+					i0--
+				}
+				for n := 0; i1 < len(pts)-1 && carved(i1) && n < 40; n++ {
+					i1++
+				}
+				// Room for the deck to rise clear of the water and come back
+				// down to the road gently.
+				lift := 0.0
+				for k := i0; k <= i1; k++ {
+					if lv, ok := e.WaterLevel(pts[k].X, pts[k].Y); ok {
+						lift = math.Max(lift, lv+bridgeClear-pts[k].Z)
+					}
+				}
+				for d := 0.0; i0 > 0 && d < lift/bridgeLiftGrade; i0-- {
+					d += math.Hypot(pts[i0].X-pts[i0-1].X, pts[i0].Y-pts[i0-1].Y)
+				}
+				for d := 0.0; i1 < len(pts)-1 && d < lift/bridgeLiftGrade; i1++ {
+					d += math.Hypot(pts[i1+1].X-pts[i1].X, pts[i1+1].Y-pts[i1].Y)
+				}
+				m.bridge(ri, r, pts[i0:i1+1])
+				i = i1
+			}
+		}
+	}
+}
+
+// bridge builds one bridge along a stretch of road (its points, the first
+// and last on solid ground).
+func (m *mapBuilder) bridge(ri int, r *road, pts []Vec3) {
+	e := m.e
+	if len(pts) < 2 {
+		return
+	}
+	n := len(pts)
+	w := math.Max(r.width+3, 7) // room to line up with the deck
+	// Deck heights: the road's own profile, plus a lift clear of the water
+	// where needed that grows and fades at no more than bridgeLiftGrade, so
+	// the deck still meets the road at both ends.
+	lift := make([]float64, n)
+	at := make([]float64, n) // distance along the deck
+	for i, p := range pts {
+		if lv, ok := e.WaterLevel(p.X, p.Y); ok {
+			lift[i] = math.Max(0, lv+bridgeClear-p.Z)
+		}
+		if i > 0 {
+			at[i] = at[i-1] + math.Hypot(p.X-pts[i-1].X, p.Y-pts[i-1].Y)
+		}
+	}
+	lift[0], lift[n-1] = 0, 0
+	for i := 1; i < n; i++ {
+		lift[i] = math.Max(lift[i], lift[i-1]-bridgeLiftGrade*(at[i]-at[i-1]))
+	}
+	for i := n - 2; i >= 0; i-- {
+		lift[i] = math.Max(lift[i], lift[i+1]-bridgeLiftGrade*(at[i+1]-at[i]))
+	}
+	for pass := 0; pass < 2; pass++ { // ends pinned to the road: fade in from both ends
+		lift[0], lift[n-1] = 0, 0
+		for i := 1; i < n; i++ {
+			lift[i] = math.Min(lift[i], lift[i-1]+bridgeLiftGrade*(at[i]-at[i-1]))
+		}
+		for i := n - 2; i >= 0; i-- {
+			lift[i] = math.Min(lift[i], lift[i+1]+bridgeLiftGrade*(at[i+1]-at[i]))
+		}
+	}
+	// Where the road's smoothed profile and the ground part a little at the
+	// ends, ease the deck onto the ground over the last few metres.
+	z := make([]float64, n)
+	ease := func(p Vec3) float64 { // only where that ground is the road, not a carved bank
+		if c := e.Terrain.Height(p.X, p.Y) - p.Z; math.Abs(c) < 0.15 {
+			return c
+		}
+		return 0
+	}
+	c0, c1 := ease(pts[0]), ease(pts[n-1])
+	for i, p := range pts {
+		k0 := math.Max(0, 1-at[i]/10)
+		k1 := math.Max(0, 1-(at[n-1]-at[i])/10)
+		z[i] = p.Z + lift[i] + c0*k0 + c1*k1
+	}
+	deck := make([]Vec3, n)
+	for i, p := range pts {
+		deck[i] = V(p.X, p.Y, z[i])
+	}
+	side := func(a, b Vec3) Vec3 {
+		d := V(b.X-a.X, b.Y-a.Y, 0).Norm()
+		return V(-d.Y, d.X, 0)
+	}
+	rail := func(a, b Vec3) {
+		sd := side(a, b)
+		for _, s := range []float64{1, -1} {
+			off := sd.Scale(s * (w/2 + 0.12)).Add(V(0, 0, bridgeRailH))
+			e.slab(a.Add(off), b.Add(off), 0.24, bridgeRailH/2, 0.12, Concrete, KindRail)
+		}
+	}
+	for i := 0; i+1 < n; i++ {
+		e.slab(deck[i], deck[i+1], w, bridgeDeck, bridgeOverlap, Concrete, KindBridge)
+		rail(deck[i], deck[i+1])
+	}
+	m.clearUnder(deck, w) // before the ramps: their feet sit on the final ground
+	m.piers(deck, w)
+	// Approach ramps, flush with the road at their outer end.
+	path := append([]Vec3(nil), deck...)
+	for k, end := range [][2]Vec3{{deck[0], deck[1]}, {deck[n-1], deck[n-2]}} {
+		p, in := end[0], end[1]
+		out := V(p.X-in.X, p.Y-in.Y, 0).Norm()
+		q := p.Add(out.Scale(bridgeRamp))
+		q.Z = e.Terrain.Height(q.X, q.Y) - 0.05 // the foot is buried: no lip to catch a low nose
+		e.slab(q, p, w, bridgeDeck, 0, Concrete, KindBridge)
+		if k == 0 {
+			path = append([]Vec3{q}, path...)
+		} else {
+			path = append(path, q)
+		}
+		sd := side(q, p)
+		for _, s := range []float64{1, -1} {
+			edge := p.Add(out.Scale(bridgeRamp / 2)).Add(sd.Scale(s * (w/2 + 1.5)))
+			if (p.Z+q.Z)/2-e.Terrain.Height(edge.X, edge.Y) > 0.5 { // a drop beside the ramp
+				off := sd.Scale(s * (w/2 + 0.12)).Add(V(0, 0, bridgeRailH))
+				e.slab(q.Add(off), p.Add(off), 0.24, bridgeRailH/2, 0, Concrete, KindRail)
+			}
+		}
+	}
+	e.Bridges = append(e.Bridges, Bridge{Road: ri, Path: path, Width: w})
+}
+
+// railway lays a single-track railway beside road ri, offset metres to
+// its left (negative: right), from its start to its end: a smooth line at
+// rail-top height that follows the ground in long gentle grades (an
+// embankment where the ground dips, a shallow cutting where it rises), and
+// clears the props and trees standing on the track bed. Call after the
+// map's buildings and trees are placed, before finish.
+func (m *mapBuilder) railway(ri int, offset float64) {
+	e := m.e
+	pts := m.roads[ri].pts
+	n := len(pts)
+	var line []Vec3
+	for i := range pts {
+		a, b := pts[max(i-2, 0)], pts[min(i+2, n-1)]
+		d := V(b.X-a.X, b.Y-a.Y, 0).Norm()
+		left := V(-d.Y, d.X, 0)
+		p := pts[i].Add(left.Scale(offset))
+		p.Z = e.Terrain.Height(p.X, p.Y)
+		line = append(line, p)
+	}
+	// Long, gentle grades: a wide moving average of the ground.
+	z := make([]float64, len(line))
+	for i := range line {
+		s, c := 0.0, 0.0
+		for k := max(i-12, 0); k <= min(i+12, len(line)-1); k++ {
+			s += line[k].Z
+			c++
+		}
+		z[i] = s / c
+	}
+	for i := range line {
+		line[i].Z = z[i] + 0.55 // ballast, sleepers and rail
+	}
+	// Clear the track bed.
+	near := func(c Vec3, r float64) bool {
+		for i := 0; i+1 < len(line); i++ {
+			if d, _ := segDist(c.X, c.Y, line[i], line[i+1]); d < r+4 {
+				return true
+			}
+		}
+		return false
+	}
+	boxes := e.Boxes[:0]
+	for _, b := range e.Boxes {
+		if !near(b.Center, math.Max(b.Half.X, b.Half.Y)) {
+			boxes = append(boxes, b)
+		}
+	}
+	e.Boxes = boxes
+	cyls := e.Cylinders[:0]
+	for _, c := range e.Cylinders {
+		if !near(c.Base, c.Radius) {
+			cyls = append(cyls, c)
+		}
+	}
+	e.Cylinders = cyls
+	e.Rail = line
+}
+
+// piers stands the deck on concrete piers wherever it is well clear of the
+// ground (over the river and its carved banks): a pair of round columns
+// every bridgePierGap metres, under a cross beam.
+func (m *mapBuilder) piers(deck []Vec3, w float64) {
+	e := m.e
+	next := bridgePierGap / 2
+	at := 0.0
+	for i := 0; i+1 < len(deck); i++ {
+		a, b := deck[i], deck[i+1]
+		l := math.Hypot(b.X-a.X, b.Y-a.Y)
+		if l < 1e-6 {
+			continue
+		}
+		d := V(b.X-a.X, b.Y-a.Y, 0).Scale(1 / l)
+		sd := V(-d.Y, d.X, 0)
+		for ; next <= at+l; next += bridgePierGap {
+			p := a.Add(b.Sub(a).Scale((next - at) / l))
+			under := p.Z - bridgeDeck // the deck's underside
+			lowest := math.Inf(1)
+			for _, s := range []float64{-1, 1} {
+				q := p.Add(sd.Scale(s * (w/2 - 0.7)))
+				lowest = math.Min(lowest, e.Terrain.Height(q.X, q.Y))
+			}
+			if under-lowest < 1.5 {
+				continue
+			}
+			for _, s := range []float64{-1, 1} {
+				q := p.Add(sd.Scale(s * (w/2 - 0.7)))
+				g := e.Terrain.Height(q.X, q.Y) - 0.3
+				e.AddCylinder(V(q.X, q.Y, g), 0.45, under-0.35-g, KindBridge)
+			}
+			e.AddBox(V(p.X, p.Y, under-0.2), V(0.35, w/2-0.2, 0.2), QuatFromYaw(math.Atan2(d.Y, d.X)), Concrete, KindBridge)
+		}
+		at += l
+	}
+}
+
+// clearUnder lowers any terrain that would poke up through a bridge (a bank
+// or a cut hillside beside a road is wider than the road itself): under the
+// whole width of the deck and ramps the ground stays just below the surface.
+func (m *mapBuilder) clearUnder(path []Vec3, w float64) {
+	hf := m.hf
+	reach := w/2 + 0.6
+	for s := 0; s+1 < len(path); s++ {
+		a, b := path[s], path[s+1]
+		i0, i1 := m.idx(math.Min(a.X, b.X)-reach), m.idx(math.Max(a.X, b.X)+reach)+1
+		j0, j1 := m.idx(math.Min(a.Y, b.Y)-reach), m.idx(math.Max(a.Y, b.Y)+reach)+1
+		for j := max(j0, 0); j <= min(j1, m.n-1); j++ {
+			for i := max(i0, 0); i <= min(i1, m.n-1); i++ {
+				x, y := hf.VertexPos(i, j)
+				d, t := segDist(x, y, a, b)
+				if d > reach || (s == 0 && t == 0) || (s == len(path)-2 && t == 1) {
+					continue // beside the deck only: the ramps take over past its ends
+				}
+				top := Lerp(a.Z, b.Z, t) - 0.06
+				if h := float64(hf.H[j*m.n+i]); h > top {
+					hf.H[j*m.n+i] = float32(top)
 				}
 			}
-			flush()
 		}
 	}
 }
@@ -383,7 +647,11 @@ func (m *mapBuilder) house(x, y, hx, hy, wall, yaw float64, barn bool) {
 	for _, s := range []float64{1, -1} {
 		local := V(0, s*hy/2, rise/2)
 		c := V(x, y, g).Add(q.Rotate(local))
-		slab := q.Mul(QuatFromAxisAngle(V(1, 0, 0), s*pitch))
+		// Each slab falls from the ridge (y = 0) to its eave (y = ±hy):
+		// the +y slab tilts its +y edge down, the -y slab its -y edge.
+		// (This was the other way round: every pitched roof stood upside
+		// down, a V with the eaves above the ridge.)
+		slab := q.Mul(QuatFromAxisAngle(V(1, 0, 0), -s*pitch))
 		m.e.AddBox(c, V(hx+0.3, hy/math.Cos(pitch)/2+0.3, 0.12), slab, Concrete, KindRoof)
 	}
 }
@@ -420,8 +688,28 @@ func (m *mapBuilder) rocks(count int, cx, cy, radius, size float64) {
 	}
 }
 
-func (m *mapBuilder) pole(x, y, h float64) {
+// pole adds a lamp or signal post, unless the spot is on a road (where
+// another road joins, the corner may be its carriageway): it reports
+// whether the post was placed.
+func (m *mapBuilder) pole(x, y, h float64) bool {
+	if m.onRoad(x, y, 0.8) {
+		return false
+	}
 	m.e.AddCylinder(V(x, y, m.hf.Height(x, y)), 0.12, h, KindPole)
+	return true
+}
+
+// onRoad reports whether (x, y) is on any road's surface or within margin
+// of its edge.
+func (m *mapBuilder) onRoad(x, y, margin float64) bool {
+	for _, r := range m.roads {
+		for s := 0; s+1 < len(r.pts); s++ {
+			if d, _ := segDist(x, y, r.pts[s], r.pts[s+1]); d < r.width/2+margin {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // roadside places street lights along a road every spacing metres.

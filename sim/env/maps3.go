@@ -313,6 +313,9 @@ func Circuit() *Environment {
 	for k := 0; k < 12; k++ {
 		a := float64(k) / 12 * math.Pi
 		x, y := 470+110*math.Cos(a+0.4), 400+60*math.Sin(a+0.4)
+		if m.onRoad(x, y, 1.5) {
+			continue // the arc crosses the track itself: barriers stay in the run-off
+		}
 		m.e.AddBox(V(x, y, g(x, y)+0.4), V(3, 0.5, 0.4), QuatFromYaw(a), Concrete, KindBarrier)
 	}
 	m.trees(1500, func(x, y float64) float64 { return 0.35 * Smoothstep(500, 650, math.Hypot(x, y)) })

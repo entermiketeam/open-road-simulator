@@ -101,7 +101,10 @@ type BodyBuild struct {
 	RefNodes   []int32            // structural nodes used for the body frame
 	Clusters   map[[2]int][]int32 // (axle, side) -> mount nodes
 	Engine     []int32
-	Radiator   int32
+	Radiator   int32            // radiator centre node
+	RadCore    []int32          // radiator core corners
+	RadBeams   []int32          // the radiator's own beams (core and mounts)
+	Eng        *engineBuild     // the engine's physical components (enginephys.go)
 	Hitch      int32            // tow hitch node (trucks), -1 if none
 	Coupling   int32            // drawbar coupling eye (trailers), -1 if none
 	MountBeams map[Part][]int32 // breakable attachment beams per part
@@ -542,7 +545,7 @@ func BuildBody(sh BodyShape, st Structure, sprungMass, engineMass, engineX, arch
 	{
 		s1, s0 := &sts[last-1], &sts[last]
 		rx := (s1.x + s0.x) / 2
-		r := b.AddNode(V(rx, 0, (s1.floorZ+s1.topZ)/2), 1, 0.05, int(PartRadiator))
+		r := b.AddNode(V(rx, 0, (s1.floorZ+s1.topZ)/2), 0.4, 0.05, int(PartRadiator)) // with the core: 1 kg before scaling, as before
 		b.Nodes[r].Collide = false
 		for sd := 0; sd < 2; sd++ {
 			beam(r, s1.F[sd], st.Radiator, PartRadiator)
@@ -551,6 +554,50 @@ func BuildBody(sh BodyShape, st Structure, sprungMass, engineMass, engineX, arch
 			beam(r, s0.T[sd], st.Radiator, PartRadiator)
 		}
 		bb.Radiator = r
+		// The core: four corner nodes around the centre, joined by thin,
+		// soft beams (the tubes and fins crush long before the frame does)
+		// and mounted to the same stations. A nose crushed back onto the
+		// engine folds the core (contact stops in enginephys.go).
+		core := st.Radiator
+		core.Deform *= 0.4
+		y := s1.hw * 0.8 // nearly as wide as the nose
+		z0, z1 := s1.floorZ+0.12, math.Max(s1.floorZ+0.22, s1.topZ-0.06)
+		for _, c := range [][2]float64{{y, z0}, {y, z1}, {-y, z1}, {-y, z0}} {
+			n := b.AddNode(V(rx, c[0], c[1]), 0.15, 0.04, int(PartRadiator))
+			b.Nodes[n].Collide = false
+			beam(n, r, core, PartRadiator)
+			sd := 0
+			if c[0] < 0 {
+				sd = 1
+			}
+			for _, m := range []int32{s1.F[sd], s1.T[sd], s0.F[sd], s0.T[sd]} {
+				beam(n, m, st.Radiator, PartRadiator)
+			}
+			bb.RadCore = append(bb.RadCore, n)
+		}
+		for i, n := range bb.RadCore {
+			beam(n, bb.RadCore[(i+1)%4], core, PartRadiator)
+		}
+		beam(bb.RadCore[0], bb.RadCore[2], core, PartRadiator)
+		for i := range b.Beams {
+			if Part(b.Beams[i].Part) == PartRadiator {
+				bb.RadBeams = append(bb.RadBeams, int32(i))
+			}
+		}
+		// The bumper station is driven back into the core: without these
+		// stops the core would just ride back with the folding nose.
+		for _, n := range append([]int32{r}, bb.RadCore...) {
+			p := b.Nodes[n].Rest
+			for _, m := range []int32{s0.F[0], s0.F[1], s0.T[0], s0.T[1]} {
+				q := b.Nodes[m].Rest
+				if (q.Y > 0) != (p.Y > 0) && math.Abs(p.Y) > 0.01 {
+					continue // the core's other side
+				}
+				if q.X-p.X > 0.03 {
+					b.AddBeam(m, n, radStop(q, p, 0.02), int(PartRadiator))
+				}
+			}
+		}
 	}
 
 	// --- Skin triangles, wound outward relative to an interior reference.
@@ -618,6 +665,10 @@ func BuildBody(sh BodyShape, st Structure, sprungMass, engineMass, engineX, arch
 		}
 		// Underbody.
 		quad(a.F[0], a.F[1], c.F[1], c.F[0], PartFrame, MatUnderbody, V(xm, 0, a.floorZ+1))
+		if inBed { // the bed floor is the same plate: its downward face must not drag a load through it
+			b.Tris[len(b.Tris)-1].Ghost = true
+			b.Tris[len(b.Tris)-2].Ghost = true
+		}
 		low := V(xm, 0, a.floorZ-1)
 		switch {
 		case a.hasRoof && c.hasRoof:
@@ -628,6 +679,9 @@ func BuildBody(sh BodyShape, st Structure, sprungMass, engineMass, engineX, arch
 				quad(a.T[0], a.T[1], c.R[1], c.R[0], PartRoof, MatGlass, low)
 			} else {
 				quad(a.R[0], a.R[1], c.T[1], c.T[0], PartRoof, MatGlass, low)
+			}
+			if inBed { // the bed floor runs on up to the cab's back wall
+				both(a.F[0], a.F[1], c.F[1], c.F[0], PartTrunk, MatTrim, V(xm, 0, a.floorZ+1))
 			}
 		case inBed:
 			both(a.F[0], a.F[1], c.F[1], c.F[0], PartTrunk, MatTrim, V(xm, 0, a.floorZ+1))
@@ -737,7 +791,7 @@ func (bb *BodyBuild) finalize(sprungMass, engineMass float64) {
 	structural, fixed := 0.0, 0.0
 	for i := range b.Nodes {
 		n := &b.Nodes[i]
-		if Part(n.Part) == PartEngine || bb.attached[int32(i)] {
+		if engineComponent(Part(n.Part)) || bb.attached[int32(i)] {
 			fixed += n.Mass
 		} else {
 			structural += n.Mass
@@ -745,7 +799,7 @@ func (bb *BodyBuild) finalize(sprungMass, engineMass float64) {
 	}
 	scale := (sprungMass - fixed) / structural
 	for i := range b.Nodes {
-		if Part(b.Nodes[i].Part) != PartEngine && !bb.attached[int32(i)] {
+		if !engineComponent(Part(b.Nodes[i].Part)) && !bb.attached[int32(i)] {
 			b.SetMass(int32(i), b.Nodes[i].Mass*scale)
 		}
 	}
@@ -758,6 +812,24 @@ func (bb *BodyBuild) finalize(sprungMass, engineMass float64) {
 		bb.PartCap[bm.Part] += d * bm.Rest0 * 0.15
 	}
 	bb.limitStops()
+}
+
+// xGap is the gap (m of beam shortening) of a contact stop between rest
+// points a and b that must engage once they have closed to clearance
+// along X, the direction a nose is driven back in a frontal crash. A stop
+// between laterally offset nodes shortens much less than the X distance
+// closes, so the gap is the shortening at contact, not the X distance.
+func xGap(a, b Vec3, clearance float64) float64 {
+	lat := math.Hypot(a.Y-b.Y, a.Z-b.Z)
+	return math.Max(0.01, a.Dist(b)-math.Hypot(clearance, lat))
+}
+
+// radStop is a contact stop on the radiator core, engaging once the
+// points are clearance apart along X. Its stiffness is set for the core's
+// final (scaled) mass; limitStops softens it where a node would exceed the
+// integration budget.
+func radStop(a, b Vec3, clearance float64) softbody.BeamSpec {
+	return softbody.BeamSpec{K: 6e5, C: 300, Gap: xGap(a, b, clearance) / a.Dist(b)}
 }
 
 // stopBudget is the stiffness bound (s⁻²) a node may reach with its contact

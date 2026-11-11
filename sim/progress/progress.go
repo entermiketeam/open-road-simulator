@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -159,4 +160,28 @@ func (s *Store) Save() error {
 	}
 	s.dirty = false
 	return nil
+}
+
+// RemoveMission deletes a mission's record (a mission no longer in the
+// game).
+func (s *Store) RemoveMission(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.Missions[id]; ok {
+		delete(s.Missions, id)
+		s.dirty = true
+	}
+}
+
+// RemoveStatsWithPrefix deletes every stored value whose key starts with
+// prefix.
+func (s *Store) RemoveStatsWithPrefix(prefix string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k := range s.Stats {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.Stats, k)
+			s.dirty = true
+		}
+	}
 }

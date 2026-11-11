@@ -12,7 +12,8 @@
   #info .small { font-size: 12px; opacity: 0.85; margin-top: 4px; }
   #help { top: 16px; right: 16px; font-size: 12px; line-height: 1.6; }
   #help b { color: #ffa21a; }
-  #status { top: 16px; left: 50%; transform: translateX(-50%); color: #ffa21a; font-size: 15px; display: none; }
+  /* Status messages (nitro on/off, gear refused...) sit under the vehicle info, clear of the controls help on the right. */
+  #status { top: 152px; left: 16px; max-width: 420px; color: #ffa21a; font-size: 15px; display: none; }
   #gauges { right: 16px; bottom: 16px; padding: 0; }
   #damage { left: 16px; bottom: 16px; padding: 0; }
   #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 22px; background: #223; }
@@ -27,7 +28,7 @@
   #menu label { display: inline-block; width: 270px; font-size: 14px; margin: 4px 0; cursor: pointer; }
   #menu input[type=range] { width: 300px; }
   #fps { top: 118px; left: 16px; font: 12px ui-monospace, Menlo, monospace; padding: 3px 8px; }
-  #achievement { position: fixed; top: 70px; left: 50%; transform: translate(-50%, -40px); opacity: 0; transition: all 0.6s;
+  #achievement { position: fixed; top: 34%; left: 50%; transform: translate(-50%, -40px); opacity: 0; transition: all 0.6s;
     display: flex; gap: 14px; align-items: center; padding: 14px 22px; border-radius: 12px; pointer-events: none;
     background: linear-gradient(135deg, rgba(60,40,0,0.92), rgba(20,20,30,0.92)); border: 2px solid #f5c542; box-shadow: 0 0 30px rgba(245,197,66,0.5); }
   #achievement.show { opacity: 1; transform: translate(-50%, 0); }
@@ -47,9 +48,9 @@
   #mission .hot { color: #ff6a5a; }
   #mission .marrow { font-size: 15px; color: #ffd27a; } #mission .marrow span { display: inline-block; font-size: 20px; }
   #mission .mstatus { color: #9fe39f; } #mission .mwarn { color: #ff6a5a; font-weight: 700; }
-  #toasts { position: fixed; top: 180px; right: 16px; width: 360px; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+  #toasts { position: fixed; top: 200px; left: 16px; width: 360px; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
   .toast { display: flex; gap: 12px; align-items: center; padding: 10px 14px; border-radius: 10px; background: rgba(14,14,24,0.88);
-    border-left: 4px solid #888; opacity: 0; transform: translateX(40px); transition: all 0.5s; }
+    border-left: 4px solid #888; opacity: 0; transform: translateX(-40px); transition: all 0.5s; }
   .toast.show { opacity: 1; transform: none; }
   .toast .ticon { font-size: 24px; } .toast .thead { font-size: 11px; letter-spacing: 2px; opacity: 0.8; } .toast .ttext { font-size: 14px; }
   .toast.discovered { border-color: #a58bff; background: linear-gradient(135deg, rgba(40,20,80,0.92), rgba(10,10,20,0.92)); box-shadow: 0 0 24px rgba(160,130,255,0.45); }
@@ -125,6 +126,48 @@
   #garage .gkx { font-size: 10px; color: #ff6a3d; letter-spacing: 1px; margin-top: 2px; }
   #menu .mapcat { font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: #8fb3d9; margin: 10px 0 2px; }
   #clickhint { position: fixed; bottom: 50%; left: 50%; transform: translate(-50%, 50%); font-size: 13px; opacity: 0.8; pointer-events: none; }
+  /* Campaign mode (campaign.js) */
+  #campaignui { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; z-index: 30;
+    background: radial-gradient(ellipse at center, rgba(10,12,20,0.55), rgba(0,0,0,0.85)); }
+  #campaignui .cpanel { width: min(860px, 92vw); max-height: 88vh; overflow-y: auto; background: rgba(10,11,16,0.96); border: 1px solid #2c3140;
+    border-radius: 14px; padding: 22px 26px; box-shadow: 0 0 60px rgba(0,0,0,0.6); }
+  #campaignui .cmain { width: 460px; text-align: center; padding: 34px; }
+  #campaignui .cbrand { font-size: 13px; letter-spacing: 8px; color: #ffa21a; font-weight: 800; }
+  #campaignui .cbrand.big { font-size: 26px; letter-spacing: 6px; text-align: center; }
+  #campaignui .csub { font-size: 13px; opacity: 0.7; margin: 6px 0 16px; }
+  #campaignui button { background: #232733; color: #eee; border: 1px solid #3a4050; border-radius: 7px; padding: 8px 14px; margin: 3px; cursor: pointer; font-size: 13px; }
+  #campaignui button:hover:not(:disabled) { background: #333a4a; } #campaignui button:disabled { opacity: 0.45; cursor: default; }
+  #campaignui .cbig { display: block; width: 100%; margin: 10px 0; padding: 16px; font-size: 20px; font-weight: 800; text-align: left; }
+  #campaignui .cbig span { display: block; font-size: 12px; font-weight: 400; opacity: 0.7; margin-top: 3px; }
+  #campaignui .cgo { background: #2f9a4a; border-color: #2f9a4a; font-weight: 700; color: #fff; }
+  #campaignui .chead { display: flex; justify-content: space-between; align-items: flex-start; }
+  #campaignui .cmission { display: flex; gap: 14px; align-items: center; padding: 12px; margin: 8px 0; border-radius: 10px; background: #161922; border: 1px solid #262b38; }
+  #campaignui .cmission.done { border-color: #5a4a1a; } #campaignui .cmission.locked { opacity: 0.55; }
+  #campaignui .cnum { font-size: 30px; font-weight: 800; color: #ffa21a; width: 34px; text-align: center; }
+  #campaignui .cbody { flex: 1; } #campaignui .ctitle { font-size: 17px; font-weight: 800; } #campaignui .ctitle.big { font-size: 24px; text-align: center; margin: 6px 0; }
+  #campaignui .cstars { color: #f5c542; font-size: 15px; letter-spacing: 2px; margin-left: 6px; }
+  #campaignui .ctag { font-size: 13px; font-style: italic; opacity: 0.85; } #campaignui .cmeta { font-size: 11px; opacity: 0.55; margin-top: 2px; }
+  #campaignui .cbrief { font-size: 12px; opacity: 0.75; margin-top: 5px; line-height: 1.45; } #campaignui .cbest { font-size: 12px; color: #9fe39f; margin-top: 4px; }
+  #campaignui .cunlock { margin-top: 12px; font-size: 13px; color: #ffcc66; } #campaignui .cunlock.ok { color: #7f7; }
+  #campaignui .chint { font-size: 11px; opacity: 0.5; margin-top: 12px; }
+  #campaignui .cwin, #campaignui .cfinal { width: 520px; text-align: center; }
+  #campaignui .cfinal { border-color: #f5c542; box-shadow: 0 0 60px rgba(245,197,66,0.35); }
+  #campaignui .cstarsbig { font-size: 44px; color: #f5c542; letter-spacing: 6px; margin: 6px 0 10px; }
+  #campaignui .cstats { width: 100%; border-collapse: collapse; font-size: 14px; margin: 6px 0; }
+  #campaignui .cstats td { padding: 5px 4px; border-bottom: 1px solid #22252e; text-align: left; } #campaignui .cstats td:last-child { text-align: right; font-weight: 700; }
+  #campaignui h3 { color: #ffa21a; font-size: 13px; letter-spacing: 2px; margin: 16px 0 4px; text-align: left; }
+  #campaignui .cgoals { margin: 4px 0 2px 18px; padding: 0; font-size: 13px; opacity: 0.85; }
+  #campaignui .csec { margin: 18px 0 6px; color: #ffa21a; letter-spacing: 2px; font-size: 14px; }
+  #campaignui .creward { color: #7fe08a; font-size: 14px; margin: 6px 0; } #campaignui .cbtns { margin-top: 14px; }
+  #campaignui .crow2 { display: flex; gap: 8px; } #campaignui .crow2 button { flex: 1; padding: 11px; font-size: 15px; }
+  #campaignui .cgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+  #campaignui .cach { display: flex; gap: 10px; padding: 10px; border-radius: 9px; background: #161922; border: 1px solid #262b38; }
+  #campaignui .cach.done { border-color: #6b5a1a; background: #1d1a12; } #campaignui .cach.locked { opacity: 0.75; }
+  #campaignui .cicon { font-size: 26px; } #campaignui .cach .ctitle { font-size: 14px; }
+  #campaignui .cbar { height: 6px; background: #2a2f3b; border-radius: 3px; margin-top: 6px; overflow: hidden; }
+  #campaignui .cbar span { display: block; height: 100%; background: #ffa21a; }
+  #garage .gcard.glocked { opacity: 0.6; } #garage .glock { position: absolute; top: 12px; left: 12px; font-size: 11px; background: #222; border: 1px solid #ffcc66;
+    color: #ffcc66; border-radius: 4px; padding: 1px 6px; }
 </style>
 </head>
 <body>
@@ -135,10 +178,11 @@
   <b>E/Q</b> shift up/down &nbsp; <b>Shift</b> clutch &nbsp; <b>T</b> auto/manual<br>
   <b>C</b> camera &nbsp; <b>drag mouse</b> look &nbsp; <b>R</b> recover &nbsp; <b>Backspace</b> respawn<br>
   <b>Enter</b> get out / in &nbsp; <b>J</b> vehicle select &nbsp; <b>G</b> park a crash target &nbsp; <b>M</b> crash test dummy &nbsp; <b>V</b> dummy in seat<br>
-  <b>Z/X</b> turn signals &nbsp; <b>H</b> horn &nbsp; <b>I</b> ignition &nbsp; <b>K</b> hitch trailer &nbsp; <b>N</b> emergency lights<br>
+  <b>Z/X</b> turn signals &nbsp; <b>' (Э)</b> hazard lights &nbsp; <b>` (Ё)</b> nitro &nbsp; <b>H</b> horn &nbsp; <b>I</b> ignition &nbsp; <b>K</b> hitch trailer &nbsp; <b>N</b> emergency lights<br>
   <b>L</b> headlights on/off (<b>Shift+L</b> high beams) &nbsp; <b>Y</b> refuel (at a pump)<br>
   <b>U</b> lighting channel &nbsp; <b>0-9</b> its intensity (0 = off) &nbsp; <b>J</b> → Kestrel KX showroom<br>
   <b>O</b> interaction mode (grab &amp; pull vehicles/parts) &nbsp; <b>;</b> diff lock<br>
+  <b>F2</b> fly the plane (Open World airstrip): W/S throttle, ↓/↑ nose up/down, A/D roll, Q/E rudder, Space brakes, Enter climb out<br>
   <b>P</b> pause &nbsp; <b>F</b> FPS &nbsp; <b>Tab/Esc</b> menu (rebind keys) &nbsp; <b>F1</b> hide help
 </div>
 <div id="status" class="panel"></div>
@@ -154,8 +198,11 @@
 <div id="menu"></div>
 <div id="garage"></div>
 <div id="showroom"><div id="srview"></div><div id="srpanel"></div></div>
+<div id="campaignui"></div>
 <div id="loading">Loading Open Road Simulator...</div>
 <script src="app.js"></script>
 <script src="paint.js"></script>
+<script src="campaign.js"></script>
+<script src="plane.js"></script>
 </body>
 </html>

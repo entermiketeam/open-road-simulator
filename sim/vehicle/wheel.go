@@ -25,6 +25,13 @@ func (s SuspensionType) String() string { return [...]string{"independent", "sol
 
 // AxleDef describes one axle's wheels, suspension and tires.
 type AxleDef struct {
+	// Single: the axle is one centre wheel (a three-wheeler's front). It is
+	// still built as a pair, so suspension, driveline, damage and grab treat
+	// it like any other axle, but both halves stand on the centreline at
+	// the same point, each carrying half the load on half the tyre width:
+	// together they are one wheel, and renderers draw them as one.
+	// HalfTrack then only places the wheel's mounts in the body.
+	Single       bool
 	HalfTrack    float64
 	Radius       float64
 	Width        float64
@@ -204,6 +211,15 @@ func (w *Wheel) step(we *wheelEnv, partner *Wheel) (extTorque, resist float64) {
 			tp.Mu *= 1 - 0.6*math.Min(math.Abs(nl), 0.5)
 			rollR := d.Radius - pen*0.3
 			w.Result = tp.Forces(&w.Tire, surf, fz, vx, vy, w.Omega*rollR, dt)
+			// A wheel lying on its sidewall (the vehicle on its side) has no
+			// tread on the ground: no drive, braking or cornering force, only
+			// the sidewall's support. Without this a still-spinning wheel kept
+			// shoving a vehicle lying on its side round and round, faster and
+			// faster, battering the body.
+			if side := Clamp((math.Abs(nl)-0.5)/0.3, 0, 1); side > 0 {
+				w.Result.Fx *= 1 - side
+				w.Result.Fy *= 1 - side
+			}
 			fTire = fwdG.Scale(w.Result.Fx).Add(latG.Scale(w.Result.Fy)).Add(n.Scale(fz))
 			extTorque = -w.Result.Fx * rollR
 			resist = tp.RollingResistance(fz, surf) * rollR
