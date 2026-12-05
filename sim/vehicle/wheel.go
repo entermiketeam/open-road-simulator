@@ -68,6 +68,10 @@ type Wheel struct {
 	S, SVel float64 // compression from full droop, and its rate
 	VAx     float64 // absolute wheel velocity along the suspension axis
 	Omega   float64 // spin rate (rad/s)
+	// GroundOmega is the spin the wheel would have rolling over the ground
+	// without slip (its contact speed over its radius); Omega when it is
+	// off the ground.
+	GroundOmega float64
 	Angle   float64 // spin angle for rendering
 	Steer   float64 // steering angle (rad)
 	Tire    tire.State
@@ -172,6 +176,7 @@ func (w *Wheel) step(we *wheelEnv, partner *Wheel) (extTorque, resist float64) {
 	var contactPt Vec3
 	w.Contact = false
 	w.Load = 0
+	w.GroundOmega = w.Omega // off the ground: it spins freely
 	g := we.env.Ground(hub)
 	n := g.Normal
 	dist := hub.Sub(g.Point).Dot(n)
@@ -210,6 +215,7 @@ func (w *Wheel) step(we *wheelEnv, partner *Wheel) (extTorque, resist float64) {
 			// Camber reduces the usable contact patch a little.
 			tp.Mu *= 1 - 0.6*math.Min(math.Abs(nl), 0.5)
 			rollR := d.Radius - pen*0.3
+			w.GroundOmega = vx / rollR
 			w.Result = tp.Forces(&w.Tire, surf, fz, vx, vy, w.Omega*rollR, dt)
 			// A wheel lying on its sidewall (the vehicle on its side) has no
 			// tread on the ground: no drive, braking or cornering force, only

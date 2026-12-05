@@ -265,3 +265,27 @@ func TestFluidBuoyancy(t *testing.T) {
 		t.Fatalf("buoyant cube should float near the surface, z=%.2f", z)
 	}
 }
+
+// A brittle beam (a casting) cracks once crushed past its CrushStrain; the
+// same beam without it only folds, however far it is pushed.
+func TestBrittleBeamCracksUnderCompression(t *testing.T) {
+	squeeze := func(crush float64) *Beam {
+		b := NewBody(1)
+		a := b.AddNode(V(0, 0, 0), 10, 0.05, 0)
+		c := b.AddNode(V(1, 0, 0), 10, 0.05, 0)
+		b.AddBeam(a, c, BeamSpec{K: 1e5, C: 10, Deform: 2000, CrushStrain: crush}, 0)
+		b.Nodes[a].Vel, b.Nodes[c].Vel = V(8, 0, 0), V(-8, 0, 0) // 640 J against a 2 kN yield
+		for i := 0; i < 400; i++ {
+			b.ClearForces(Vec3{})
+			b.AccumulateBeams()
+			b.Integrate(0.0005)
+		}
+		return &b.Beams[0]
+	}
+	if bm := squeeze(0.1); !bm.Broken {
+		t.Fatalf("brittle beam crushed to %.2f of its length did not crack", bm.Rest/bm.Rest0)
+	}
+	if bm := squeeze(0); bm.Broken || bm.Rest > 0.9 {
+		t.Fatalf("ductile beam: broken %v, rest %.2f", bm.Broken, bm.Rest)
+	}
+}

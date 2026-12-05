@@ -525,10 +525,63 @@ async function topology(def) {
       case "ring": addRing(b, [0, 0, 0], d.h[0], d.h[1], d.q, d.col); break;
       case "sphere": addSphere(b, [0, 0, 0], d.h[0], d.col, e); break;
     }
-    return { d, verts: new Float32Array(b.a), glass: d.m === "glass" };
+    const it = { d, verts: new Float32Array(b.a), glass: d.m === "glass" };
+    if (d.l && t.lattices && t.lattices[d.l - 1]) it.w = latticeWeights(t.rest, t.lattices[d.l - 1], it.verts, d.c);
+    return it;
   });
   state.topo[def] = t;
   return t;
+}
+
+// Deformable decor (engine castings): each item of a lattice moves with its
+// anchor's rigid transform plus the trilinear blend of how far the eight
+// cage nodes have moved off that rigid motion (see vehicle.Lattice), so a
+// block or head crushed in the physics is drawn crushed. Weights are the
+// cage coordinates of every rest vertex, found once by Newton iteration.
+function latticeWeights(rest, lat, verts, c) {
+  const R = lat.n.map(i => [rest[i * 3], rest[i * 3 + 1], rest[i * 3 + 2]]), o = lat.o || [0, 0, 0];
+  const n = verts.length / STRIDE, w = new Float32Array(n * 8);
+  const N = (u, v, s) => { const r = []; for (let i = 0; i < 8; i++) r.push((i & 1 ? u : 1 - u) * (i & 2 ? v : 1 - v) * (i & 4 ? s : 1 - s)); return r; };
+  for (let k = 0; k < n; k++) {
+    const q = [verts[k * STRIDE] + c[0] - o[0], verts[k * STRIDE + 1] + c[1] - o[1], verts[k * STRIDE + 2] + c[2] - o[2]];
+    let u = 0.5, v = 0.5, s = 0.5;
+    for (let it = 0; it < 10; it++) {
+      const f = [-q[0], -q[1], -q[2]], du = [0, 0, 0], dv = [0, 0, 0], ds = [0, 0, 0];
+      for (let i = 0; i < 8; i++) {
+        const a = i & 1 ? u : 1 - u, b = i & 2 ? v : 1 - v, e = i & 4 ? s : 1 - s;
+        const sa = i & 1 ? 1 : -1, sb = i & 2 ? 1 : -1, se = i & 4 ? 1 : -1;
+        for (let j = 0; j < 3; j++) {
+          f[j] += a * b * e * R[i][j];
+          du[j] += sa * b * e * R[i][j]; dv[j] += a * sb * e * R[i][j]; ds[j] += a * b * se * R[i][j];
+        }
+      }
+      const det = V.dot(du, V.cross(dv, ds));
+      if (Math.abs(det) < 1e-12) break;
+      // Solve J·d = f (Cramer) and step.
+      const d0 = V.dot(f, V.cross(dv, ds)) / det, d1 = V.dot(du, V.cross(f, ds)) / det, d2 = V.dot(du, V.cross(dv, f)) / det;
+      u -= d0; v -= d1; s -= d2;
+      if (Math.abs(d0) + Math.abs(d1) + Math.abs(d2) < 1e-6) break;
+    }
+    // Far outside the cage, keep the edge's motion instead of extrapolating it.
+    const cl = x => Math.min(1.25, Math.max(-0.25, isFinite(x) ? x : 0.5));
+    const ww = N(cl(u), cl(v), cl(s));
+    for (let i = 0; i < 8; i++) w[k * 8 + i] = ww[i];
+  }
+  return w;
+}
+// latticeResidual: how far each cage node is off the anchor's rigid motion
+// (null when part of the cage is gone: the item is then drawn rigid).
+function latticeResidual(topo, nodes, present, li, rf, cf) {
+  const lat = topo.lattices[li], r = [];
+  for (const i of lat.n) {
+    if (!present(i)) return null;
+    const p = xform(rf, cf, [topo.rest[i * 3], topo.rest[i * 3 + 1], topo.rest[i * 3 + 2]]);
+    let d = [nodes[i * 3] - p[0], nodes[i * 3 + 1] - p[1], nodes[i * 3 + 2] - p[2]];
+    const m = V.len(d);
+    if (m > 0.3) d = V.scale(d, 0.3 / m); // a component hanging by a thread is not stretched across the bay
+    r.push(d);
+  }
+  return r;
 }
 
 // anchorFrame returns origin + orthonormal basis of an anchor's three nodes.
@@ -622,13 +675,20 @@ function buildVehicle(topo, nodes, present, vis, out, glass, tele, steer, hl, ve
     out.push(...A, ...n, ...col, 0, ...B, ...n, ...col, 0, ...C, ...n, ...col, 0);
   }
   if (decal) decalTris(topo, nodes, present, vis, decal); // drawn layers of the livery
-  const frames = [];
+  const frames = [], lres = [];
   if (veh && veh.far) return; // distant vehicles: skin only (no cabin, engine or trim detail)
   for (const it of topo.items) {
     const ai = it.d.a, a = topo.anchors[ai];
     if (!present(a[0]) || !present(a[1]) || !present(a[2])) continue;
     const cf = frames[ai] || (frames[ai] = anchorFrame(nodes, a));
     const rf = topo.restFrame[ai];
+    let lr = null; // cage residuals of a deformable item
+    if (it.w) {
+      const li = it.d.l - 1;
+      if (lres[li] === undefined) lres[li] = latticeResidual(topo, nodes, present, li, rf, cf);
+      lr = lres[li];
+    }
+    const start = (it.glass ? glass : out).length;
     const anim = it.d.t ? animation(it.d, tele, steer, veh) : null;
     const c = it.d.c, v = it.verts;
     let rq = null, mv = null;
@@ -644,6 +704,13 @@ function buildVehicle(topo, nodes, present, vis, out, glass, tele, steer, hl, ve
       if (rq) { p = V.add(piv, qrot(rq, V.sub(p, piv))); nn = qrot(rq, nn); }
       if (mv) p = V.add(p, mv);
       const wp = xform(rf, cf, p), wn = xdir(rf, cf, nn);
+      if (lr) {
+        const wk = it.w, b8 = (k / STRIDE) * 8;
+        for (let i = 0; i < 8; i++) {
+          const wi = wk[b8 + i];
+          if (wi !== 0) { wp[0] += wi * lr[i][0]; wp[1] += wi * lr[i][1]; wp[2] += wi * lr[i][2]; }
+        }
+      }
       if (anim && anim.scale !== undefined) {
         const ks = Math.max(anim.scale, 0.08), em = anim.emit !== undefined ? (anim.emit ? 1 : 0) : (anim.scale > 0.02 ? v[k + 9] : 0);
         dst.push(wp[0], wp[1], wp[2], wn[0], wn[1], wn[2], v[k + 6] * ks, v[k + 7] * ks, v[k + 8] * ks, em);
@@ -651,6 +718,16 @@ function buildVehicle(topo, nodes, present, vis, out, glass, tele, steer, hl, ve
       else if (lit) { const tc = tint([v[k + 6], v[k + 7], v[k + 8]], 0.6); dst.push(wp[0], wp[1], wp[2], wn[0], wn[1], wn[2], tc[0], tc[1], tc[2], v[k + 9]); }
       else if (pc) dst.push(wp[0], wp[1], wp[2], wn[0], wn[1], wn[2], pc[0], pc[1], pc[2], 0);
       else dst.push(wp[0], wp[1], wp[2], wn[0], wn[1], wn[2], v[k + 6], v[k + 7], v[k + 8], v[k + 9]);
+    }
+    if (lr && it.d.s === "box") { // a crushed box: its faces are no longer where the rigid normals point
+      const dst = it.glass ? glass : out;
+      for (let t = start; t + 3 * STRIDE <= dst.length; t += 3 * STRIDE) {
+        const A = [dst[t], dst[t + 1], dst[t + 2]], B = [dst[t + STRIDE], dst[t + STRIDE + 1], dst[t + STRIDE + 2]], C = [dst[t + 2 * STRIDE], dst[t + 2 * STRIDE + 1], dst[t + 2 * STRIDE + 2]];
+        const n = V.cross(V.sub(B, A), V.sub(C, A)), m = V.len(n);
+        if (m < 1e-12) continue;
+        const old = [dst[t + 3], dst[t + 4], dst[t + 5]], sg = V.dot(n, old) < 0 ? -1 / m : 1 / m;
+        for (let j = 0; j < 3; j++) { dst[t + j * STRIDE + 3] = n[0] * sg; dst[t + j * STRIDE + 4] = n[1] * sg; dst[t + j * STRIDE + 5] = n[2] * sg; }
+      }
     }
   }
 }
@@ -1704,7 +1781,7 @@ function hud() {
   // Damage diagram (top view, front up). Parts that came off are dark.
   const d = dctx, parts = state.catalog.parts, P = n => t.parts[parts.indexOf(n)] || 0;
   const lost = new Set(t.detached || []);
-  d.clearRect(0, 0, 300, 270);
+  d.clearRect(0, 0, 300, 300);
   d.fillStyle = damageColor(t.damage); d.font = "bold 15px sans-serif"; d.textAlign = "left";
   d.fillText(`Damage ${Math.round(t.damage * 100)}%`, 12, 22);
   const cx = 105, cy = 40;
@@ -1743,37 +1820,47 @@ function hud() {
     const ex = 200, pct = x => `${Math.round(Math.min(1, x) * 100)}%`;
     d.font = "bold 11px sans-serif"; d.fillStyle = "#ccc"; d.textAlign = "left";
     d.fillText("ENGINE", ex, 50);
-    d.font = "11px sans-serif";
+    d.font = "10px sans-serif";
     const row = (y, label, x, warn) => {
-      d.fillStyle = damageColor(Math.min(1, x)); d.fillRect(ex, y, 10, 11);
-      d.fillStyle = warn ? "#f66" : "#eee"; d.fillText(`${label} ${pct(x)}`, ex + 14, y + 10);
+      d.fillStyle = damageColor(Math.min(1, x)); d.fillRect(ex, y, 10, 10);
+      d.fillStyle = warn ? "#f66" : "#eee"; d.fillText(`${label} ${pct(x)}`, ex + 14, y + 9);
     };
     row(56, "Radiator", ep.radiator, ep.radiator > 0.2);
-    row(70, "Intake", ep.intake, ep.intake > 0.3);
-    row(84, "Head", ep.head, ep.head > 0.3);
-    row(98, "Gasket", ep.gasket, ep.gasket > 0.15);
-    row(112, "Block", Math.max(ep.block, ep.internal), ep.block > 0.15 || ep.internal > 0.25);
-    row(126, "Oil pan", ep.oilPan, ep.oilPan > 0.15 || ep.panTorn > 0);
-    row(140, "Mounts", Math.max(ep.mounts, ep.shift), ep.mounts > 0.5);
+    row(68, ep.beltOff ? "Cooling (belt)" : "Cooling", ep.cooling || 0, (ep.cooling || 0) > 0.2);
+    row(80, "Intake", ep.intake, ep.intake > 0.3);
+    row(92, "Head", ep.head, ep.head > 0.3);
+    row(104, "Gasket", ep.gasket, ep.gasket > 0.15);
+    row(116, "Block", Math.max(ep.block, ep.internal), ep.block > 0.15 || ep.internal > 0.25);
+    row(128, "Oil pan", ep.oilPan, ep.oilPan > 0.15 || ep.panTorn > 0);
+    row(140, "Exhaust", ep.exhaust || 0, (ep.exhaust || 0) > 0.5);
+    row(152, "Belt drive", ep.drive || 0, ep.beltOff);
+    row(164, "Gearbox", ep.gearbox || 0, (ep.decoupled || 0) > 0.05);
+    row(176, "Mounts", Math.max(ep.mounts, ep.shift), ep.mounts > 0.5);
+    d.font = "11px sans-serif";
     d.fillStyle = (t.oil ?? 1) < 0.3 ? "#f66" : "#eee";
-    d.fillText(`Oil ${pct(t.oil ?? 1)}`, ex, 166);
-    if (ep.compression > 0.05) { d.fillStyle = "#f66"; d.fillText(`Compr. -${pct(ep.compression)}`, ex, 180); }
+    d.fillText(`Oil ${pct(t.oil ?? 1)}`, ex, 200);
+    const notes = [];
+    if (ep.compression > 0.05) notes.push(`Compr. -${pct(ep.compression)}`);
+    if ((ep.deform || 0) >= 0.005) notes.push(`Bent ${Math.round(ep.deform * 100)} cm`);
+    if ((ep.decoupled || 0) > 0.05) notes.push(ep.decoupled >= 1 ? "No drive" : `Clutch slip ${pct(ep.decoupled)}`);
+    d.fillStyle = "#f66";
+    notes.slice(0, 2).forEach((n, i) => d.fillText(n, ex, 213 + i * 12));
   }
   d.font = "12px sans-serif"; d.fillStyle = t.engineTemp > 115 ? "#f44" : "#eee";
-  d.fillText(`Engine ${Math.round(t.engineHealth * 100)}%   ${Math.round(t.engineTemp)} °C   coolant ${Math.round(t.coolant * 100)}%`, 12, 222);
+  d.fillText(`Engine ${Math.round(t.engineHealth * 100)}%   ${Math.round(t.engineTemp)} °C   coolant ${Math.round(t.coolant * 100)}%`, 12, 252);
   d.fillStyle = "#eee";
   d.fillText(`Chassis F ${Math.round(P("chassis_front") * 100)}% cabin ${Math.round(P("frame") * 100)}% R ${Math.round(P("chassis_rear") * 100)}%` +
-    `  bend ${Math.round((S.Bend || 0) * 100)} cm${S.Intrusion > 0.02 ? `  intrusion ${Math.round(S.Intrusion * 100)} cm` : ""}`, 12, 207);
+    `  bend ${Math.round((S.Bend || 0) * 100)} cm${S.Intrusion > 0.02 ? `  intrusion ${Math.round(S.Intrusion * 100)} cm` : ""}`, 12, 237);
   const inner = [];
   if ((S.LooseSeats || []).length) inner.push(`${S.LooseSeats.length} seat${S.LooseSeats.length > 1 ? "s" : ""} torn loose`);
   if (S.ColumnCollapse > 0.01) inner.push(`column -${Math.round(S.ColumnCollapse * 100)} cm`);
   if (S.SteeringLost) inner.push("steering lost");
   d.fillText(lost.size ? `Lost: ${[...lost].slice(0, 4).join(", ")}${lost.size > 4 ? "…" : ""}` :
-    `Radiator ${Math.round(P("radiator") * 100)}%${S.Rack > 0.05 ? `  steering ${Math.round(S.Rack * 100)}% bent` : ""}${(S.JammedDoors || []).length ? "  doors jammed" : ""}`, 12, 242);
+    `Radiator ${Math.round(P("radiator") * 100)}%${S.Rack > 0.05 ? `  steering ${Math.round(S.Rack * 100)}% bent` : ""}${(S.JammedDoors || []).length ? "  doors jammed" : ""}`, 12, 272);
   if (inner.length || S.Interior > 0.05) { // the interior's state replaces the g-meter line once it is damaged
     d.fillStyle = S.SteeringLost ? "#f66" : "#eee";
-    d.fillText(`Interior ${Math.round((S.Interior || 0) * 100)}%  ${inner.join(", ")}`, 12, 262);
-  } else d.fillText(`G lat ${t.latG.toFixed(2)}  long ${t.longG.toFixed(2)}   ${(t.odometer / 1000).toFixed(1)} km`, 12, 262);
+    d.fillText(`Interior ${Math.round((S.Interior || 0) * 100)}%  ${inner.join(", ")}`, 12, 292);
+  } else d.fillText(`G lat ${t.latG.toFixed(2)}  long ${t.longG.toFixed(2)}   ${(t.odometer / 1000).toFixed(1)} km`, 12, 292);
 }
 
 // Achievement notification (shown once when unlocked).
@@ -2861,6 +2948,9 @@ function rigidVehicles(f) {
   for (const id of VSHAPE.keys()) if (!seen.has(id)) VSHAPE.delete(id);
 }
 
+// This tab's id: the server takes the controls from the tab with keyboard
+// focus, so a second tab (or an old one that reconnected) cannot override them.
+const CLIENT_ID = Math.random().toString(36).slice(2, 10);
 async function sendFrame(input) {
   state.inFlight = true;
   try {
@@ -2874,7 +2964,7 @@ async function sendFrame(input) {
     }
     const repair = !!state.keys[key("repair")] && !uiOpen();
     const refuel = !!state.keys[key("refuel")] && !uiOpen();
-    const r = await fetch("/api/frame", { method: "POST", body: JSON.stringify({ input, cmds, grab, walk, repair, refuel, fly: state.flyIn, need: [...state.needShape] }) });
+    const r = await fetch("/api/frame", { method: "POST", body: JSON.stringify({ input, cmds, grab, walk, repair, refuel, fly: state.flyIn, need: [...state.needShape], client: CLIENT_ID, focus: document.hasFocus() && !document.hidden }) });
     state.needShape.clear();
     const f = await r.json();
     if (f.mapVersion !== state.mapVersion) {

@@ -38,11 +38,19 @@ func TestEngineComponentsEveryVehicle(t *testing.T) {
 		if eb.style == "v8" || eb.style == "v6tt" {
 			banks = 2
 		}
-		if len(eb.block) != 8 || len(eb.heads) != banks || len(eb.pan) != 4 || len(eb.intake) != 2 || len(v.build.RadCore) != 4 {
-			t.Fatalf("%s (%s): block %d heads %d pan %d intake %d radiator core %d", id, eb.style,
-				len(eb.block), len(eb.heads), len(eb.pan), len(eb.intake), len(v.build.RadCore))
+		if len(eb.block) != 8 || len(eb.heads) != banks || len(eb.pan) != 4 || len(eb.intake) != 4 || len(v.build.RadCore) != 4 ||
+			len(eb.exhaust) != banks || len(eb.acc) != 4 || len(eb.gearbox) != 4 {
+			t.Fatalf("%s (%s): block %d heads %d pan %d intake %d exhaust %d accessories %d gearbox %d radiator core %d", id, eb.style,
+				len(eb.block), len(eb.heads), len(eb.pan), len(eb.intake), len(eb.exhaust), len(eb.acc), len(eb.gearbox), len(v.build.RadCore))
 		}
-		if len(eb.headBeams) == 0 || len(eb.gasketBeams) == 0 || len(eb.panBeams) == 0 || len(eb.flangeBeams) == 0 || len(eb.intakeBeams) == 0 {
+		for _, hn := range eb.heads {
+			if len(hn) != 8 {
+				t.Fatalf("%s: head with %d nodes", id, len(hn))
+			}
+		}
+		if len(eb.headBeams) == 0 || len(eb.gasketBeams) == 0 || len(eb.panBeams) == 0 || len(eb.flangeBeams) == 0 || len(eb.intakeBeams) == 0 ||
+			len(eb.exhaustBeams) == 0 || len(eb.studBeams) == 0 || len(eb.accBeams) == 0 || len(eb.bracketBeams) == 0 ||
+			len(eb.gearboxBeams) == 0 || len(eb.bellBeams) == 0 {
 			t.Fatalf("%s: a component has no beams", id)
 		}
 		mass, lowest, panZ := 0.0, math.Inf(1), math.Inf(1)

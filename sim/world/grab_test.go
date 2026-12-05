@@ -265,3 +265,21 @@ func TestGrabPartHoldStillKeepsItOn(t *testing.T) {
 		}
 	}
 }
+
+// Recovering (R) a car that stopped against a wall brings it back beside
+// the wall, not half inside it (the collision used to throw it out and
+// damage it again at once).
+func TestRecoverAgainstAWall(t *testing.T) {
+	w := mustWorld(t)
+	id, _ := w.SpawnAt("sedan", V(100, 20, 0), 0)
+	steps(w, 0.3)
+	w.Vehicle(id).Launch(25 / 3.6) // into the crash-test wall at x = 109
+	steps(w, 3)
+	w.Reset(id, false)
+	steps(w, 2)
+	v := w.Vehicle(id)
+	if v.Damage.Overall > 0.02 || !v.Body.Finite() {
+		t.Fatalf("recovered against the wall: damage %.2f", v.Damage.Overall)
+	}
+	t.Logf("recovered at x %.1f (wall face at 109)", v.Frame.C.X)
+}

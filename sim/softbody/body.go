@@ -38,6 +38,9 @@ type BeamSpec struct {
 	Hardening   float64 // yield increase per unit plastic strain
 	BreakForce  float64 // spring force at which the beam snaps; 0 = never
 	BreakStrain float64 // plastic elongation ratio that tears the beam; 0 = never
+	// CrushStrain is the plastic shortening ratio at which a brittle beam
+	// (a cast block or head) cracks; 0 = never. Ductile metal only folds.
+	CrushStrain float64
 	// Gap > 0 makes a contact stop: the beam carries no force (and no
 	// damping) until it is compressed by more than Gap·rest length, then
 	// pushes back like a bump stop. Used where one structure must not pass
@@ -62,6 +65,7 @@ type Beam struct {
 	Hardening   float64
 	BreakForce  float64
 	BreakStrain float64
+	CrushStrain float64
 	Part        int
 	Broken      bool
 	PlasticWork float64 // joules absorbed by plastic deformation
@@ -140,7 +144,7 @@ func (b *Body) AddBeam(a, c int32, s BeamSpec, part int) int32 {
 	b.Beams = append(b.Beams, Beam{
 		A: a, B: c, Rest: l, Rest0: l, K: s.K, C: s.C,
 		Deform: s.Deform, Hardening: s.Hardening,
-		BreakForce: s.BreakForce, BreakStrain: s.BreakStrain, Part: part, Gap: s.Gap, Cage: s.Cage,
+		BreakForce: s.BreakForce, BreakStrain: s.BreakStrain, CrushStrain: s.CrushStrain, Part: part, Gap: s.Gap, Cage: s.Cage,
 	})
 	return int32(len(b.Beams) - 1)
 }
@@ -242,6 +246,10 @@ func (b *Body) AccumulateBeams() {
 			fs = bm.K * (l - bm.Rest)
 			if bm.BreakStrain > 0 && (bm.Rest-bm.Rest0)/bm.Rest0 > bm.BreakStrain {
 				b.breakBeam(bm)
+				continue
+			}
+			if bm.CrushStrain > 0 && (bm.Rest0-bm.Rest)/bm.Rest0 > bm.CrushStrain {
+				b.breakBeam(bm) // a brittle casting cracks instead of folding
 				continue
 			}
 		}

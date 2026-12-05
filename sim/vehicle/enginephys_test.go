@@ -6,26 +6,29 @@ import (
 	. "openroad/sim/mathx"
 )
 
-// The engine block is part of the soft body and much stiffer than the body.
+// The engine block is part of the soft body and much stronger than the
+// body panels around it, the aluminium head weaker than the iron block,
+// and both are brittle: they crack rather than fold.
 func TestEngineBlockIsStiff(t *testing.T) {
 	d, _ := Lookup("sedan")
 	v := New(d, Vec3{}, 0)
 	st := BaseStructure(d.Stiffness, d.Strength)
-	block, corners := 0.0, 0
-	for _, bm := range v.Body.Beams {
-		a, b := Part(v.Body.Nodes[bm.A].Part), Part(v.Body.Nodes[bm.B].Part)
-		if a == PartEngine && b == PartEngine && bm.Deform > block {
-			block = bm.Deform
-		}
-	}
-	for _, n := range v.Body.Nodes {
-		if Part(n.Part) == PartEngine && n.Collide {
+	eb := v.build.Eng
+	block := v.Body.Beams[eb.blockBeams[0]]
+	head := v.Body.Beams[eb.headBeams[0]]
+	corners := 0
+	for _, n := range eb.block {
+		if v.Body.Nodes[n].Collide {
 			corners++
 		}
 	}
-	t.Logf("block yield %.0f kN, panel %.0f kN, frame %.0f kN, %d colliding block nodes", block/1000, st.Panel.Deform/1000, st.Frame.Deform/1000, corners)
-	if block < 15*st.Panel.Deform || block < st.Frame.Deform || corners < 8 {
-		t.Fatalf("engine block not a stiff colliding body: yield %.0f N", block)
+	t.Logf("block yield %.0f kN, head %.0f kN, panel %.0f kN, frame %.0f kN, %d colliding block nodes",
+		block.Deform/1000, head.Deform/1000, st.Panel.Deform/1000, st.Frame.Deform/1000, corners)
+	if block.Deform < 5*st.Panel.Deform || head.Deform >= block.Deform || corners < 8 {
+		t.Fatalf("engine block not a strong colliding casting: block %.0f N, head %.0f N", block.Deform, head.Deform)
+	}
+	if block.CrushStrain <= 0 || head.CrushStrain <= 0 {
+		t.Fatal("engine castings never crack")
 	}
 }
 

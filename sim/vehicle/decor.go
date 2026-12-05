@@ -25,6 +25,23 @@ type Decor struct {
 	X   [3]float32 `json:"x,omitempty"`  // animation axis
 	G   string     `json:"g,omitempty"`  // removable component it belongs to (seats, dashboard, battery...)
 	Pt  bool       `json:"pt,omitempty"` // painted body colour: renderers repaint it with the livery
+	// L > 0 deforms the item with lattice L-1 (BodyBuild.Lattices) on top
+	// of its anchor's rigid motion: crushed engine castings show crushed.
+	L int `json:"l,omitempty"`
+}
+
+// Lattice is a deformation cage: eight nodes around a deformable
+// component, in corner order (bit 0, bit 1, bit 2 select the two ends of
+// the cage's three edge directions). Renderers move every vertex of a
+// lattice item by its anchor's rigid transform plus the trilinear blend
+// of how far each cage node has moved away from that rigid motion, so the
+// item bends, squashes and shears exactly as the soft body under it does.
+// O is the offset of the decor from the nodes (decor drawn at an offset
+// from its physics, e.g. a rear engine shown ahead of the axle): weights
+// are taken at (vertex - O).
+type Lattice struct {
+	N [8]int32   `json:"n"`
+	O [3]float32 `json:"o"`
 }
 
 // Look holds the per-vehicle styling of bolt-on parts and the interior.
@@ -83,12 +100,23 @@ func quatYTo(axis Vec3) Quat {
 type kit struct {
 	bb *BodyBuild
 	a  int
+	l  int // lattice index + 1 (0: rigid)
 }
 
-func (bb *BodyBuild) kit(anchor int) kit { return kit{bb, anchor} }
+func (bb *BodyBuild) kit(anchor int) kit { return kit{bb: bb, a: anchor} }
+
+// latticeKit is a kit whose items deform with the cage n (corner order as
+// in Lattice), offset o from the nodes. The items ride on the anchor a:
+// three nodes of the component itself, so a component torn off flies away
+// with its decor (drawn rigid once its cage is no longer whole).
+func (bb *BodyBuild) latticeKit(n [8]int32, a [3]int32, o Vec3) kit {
+	bb.Lattices = append(bb.Lattices, Lattice{N: n, O: f3(o)})
+	return kit{bb: bb, a: bb.anchor(a[0], a[1], a[2]), l: len(bb.Lattices)}
+}
 
 func (k kit) add(d Decor) *Decor {
 	d.A = k.a
+	d.L = k.l
 	d.G = k.bb.group
 	if d.M == "" && d.Col == k.bb.paint && k.bb.paint != ([3]float32{}) {
 		d.Pt = true

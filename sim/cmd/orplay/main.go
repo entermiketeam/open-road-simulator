@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"openroad/sim/achievements"
@@ -46,6 +47,8 @@ var webFiles embed.FS
 
 type server struct {
 	mu          sync.Mutex
+	framing     atomic.Int32 // frame requests being handled: the physics loop lets them through first
+	halt        atomic.Bool  // stops simLoop (tests)
 	w           *world.World
 	mapName     string
 	mapVersion  int
@@ -82,6 +85,12 @@ type server struct {
 	fuelT       float64          // sim time of the last refuelling update
 	fuelWarned  bool
 	walkT       float64
+	// The browser tab that drives: the one with keyboard focus. Another tab
+	// (an old one reconnecting after a restart, a second window) keeps
+	// receiving frames but its idle input no longer overrides the driver's.
+	driver      string
+	driverSeen  time.Time
+	controlling bool // the frame being handled carries the driver's controls
 	forestT     float64
 	plane       *aircraft.Plane   // the flyable aircraft (plane.go), nil until called up
 	flying      bool              // the player is in the plane's cockpit
@@ -162,18 +171,55 @@ func openBrowser(url string) {
 	_ = cmd.Start()
 }
 
+// Physics pacing. The world is stepped in short slices so the world lock
+// is never held for long, and a frame request (which takes the lock once
+// per vehicle) goes first: before, a busy world (traffic, several cars,
+// crash debris) held the lock for up to 200 substeps at a time and each
+// frame queued behind one such batch per lock it took, so the game froze
+// for tenths of a second per frame and stopped reacting to the controls.
+const (
+	simSlice    = 1.0 / 250             // physics per lock hold: 8 substeps at 2000 Hz
+	simBudget   = 12 * time.Millisecond // wall time per tick; beyond it the sim runs slower instead of piling up
+	frameYield  = 40 * time.Millisecond // longest the physics waits for a frame in progress
+	simInterval = 4 * time.Millisecond
+)
+
 // simLoop advances the physics in real time, independent of rendering.
+// When the machine cannot keep up, simulated time runs slower than real
+// time (slow motion) rather than the backlog stalling the game.
 func (s *server) simLoop() {
 	last := time.Now()
-	for {
-		time.Sleep(4 * time.Millisecond)
+	for !s.halt.Load() {
+		time.Sleep(simInterval)
 		now := time.Now()
-		dt := now.Sub(last).Seconds()
+		dt := math.Min(now.Sub(last).Seconds(), 0.1)
 		last = now
 		s.mu.Lock()
 		w := s.w
 		s.mu.Unlock()
-		w.Step(math.Min(dt, 0.1))
+		deadline := now.Add(simBudget)
+		for dt > 1e-9 {
+			s.waitForFrames()
+			step := math.Min(dt, simSlice)
+			w.Step(step)
+			dt -= step
+			if time.Now().After(deadline) {
+				break // drop the rest of this tick: slow motion, not a freeze
+			}
+		}
+	}
+}
+
+// waitForFrames lets a frame request in progress finish before the next
+// slice of physics takes the world lock (bounded, so a stuck request can
+// never stop the simulation).
+func (s *server) waitForFrames() {
+	if s.framing.Load() == 0 {
+		return
+	}
+	t0 := time.Now()
+	for s.framing.Load() > 0 && time.Since(t0) < frameYield {
+		time.Sleep(200 * time.Microsecond)
 	}
 }
 
@@ -431,7 +477,7 @@ func (s *server) handleTopology(rw http.ResponseWriter, r *http.Request) {
 		"wheels": wheels, "nodePart": nodePart, "bolt": string(bolt), "removed": v.RemovedNodes(), "hidden": hiddenTris(v),
 		"def": d.ID, "name": d.Name, "nodes": len(v.Body.Nodes), "tris": tris, "mats": mats, "triPart": triPart,
 		"color": d.Color, "eye": eye, "hood": hood, "rest": rest, "rust": d.HasExtra("rust"),
-		"anchors": b.Anchors, "decor": b.Decor, "interior": d.Look.Cabin,
+		"anchors": b.Anchors, "decor": b.Decor, "lattices": b.Lattices, "interior": d.Look.Cabin,
 		"rim": d.Look.RimColor, "spokes": d.Look.Spokes,
 		"length": sh.Wheelbase + sh.FrontOverhang + sh.RearOverhang,
 	})
@@ -468,6 +514,8 @@ type frameRequest struct {
 	} `json:"walk"`
 	Fly    *flyInput `json:"fly"`    // flying the plane (plane.go)
 	Need   []int32   `json:"need"`   // rigid vehicles whose shape the client lacks: send them in full
+	Client string    `json:"client"` // id of the browser tab sending the frame
+	Focus  *bool     `json:"focus"`  // whether that tab has keyboard focus (absent: assumed)
 	Repair bool      `json:"repair"` // repair key held
 	Refuel bool      `json:"refuel"` // refuel key held
 }
@@ -552,13 +600,19 @@ func (s *server) handleFrame(rw http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		json.NewDecoder(r.Body).Decode(&req)
 	}
+	s.framing.Add(1) // the physics loop waits for this frame (see simLoop)
+	defer s.framing.Add(-1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, c := range req.Cmds {
 		s.command(c.Cmd, c.Arg, c.Val)
 	}
 	w := s.w
-	if g := req.Grab; g != nil {
+	if !s.controls(&req) { // another tab is driving: this one only watches
+		req.Input = frameRequest{}.Input
+		req.Grab, req.Walk, req.Fly = nil, nil, nil
+		req.Repair, req.Refuel = false, false
+	} else if g := req.Grab; g != nil {
 		target := V(g.Target[0], g.Target[1], g.Target[2])
 		strength := g.Strength
 		if strength <= 0 {
@@ -575,7 +629,9 @@ func (s *server) handleFrame(rw http.ResponseWriter, r *http.Request) {
 		}
 	}
 	in := req.Input
-	if s.walker != nil {
+	if !s.controlling {
+		// keep the driving tab's controls as they are
+	} else if s.walker != nil {
 		dt := s.frameDt()
 		if wk := req.Walk; wk != nil {
 			s.walker.Step(w.Env, s.footprints(), Clamp(wk.F, -1, 1), Clamp(wk.S, -1, 1), wk.Run, wk.Yaw, dt)
@@ -1227,6 +1283,20 @@ func (s *server) blockedInForest(cmd string) bool {
 }
 
 // frameDt is the simulated time since the last walker update.
+// controls reports whether a frame's controls apply: frames from the tab
+// with keyboard focus always do (it becomes the driver), and so do those
+// of the driving tab, or of any tab once no tab has had focus for a
+// second (a single unfocused window still steers its own car).
+func (s *server) controls(req *frameRequest) bool {
+	now := time.Now()
+	focused := req.Focus == nil || *req.Focus
+	if focused {
+		s.driver, s.driverSeen = req.Client, now
+	}
+	s.controlling = focused || req.Client == s.driver || now.Sub(s.driverSeen) > time.Second
+	return s.controlling
+}
+
 func (s *server) frameDt() float64 {
 	now := s.w.SimTime()
 	dt := now - s.walkT

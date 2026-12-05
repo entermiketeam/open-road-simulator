@@ -119,6 +119,7 @@ type BodyBuild struct {
 	doors     [][2]float64 // x ranges of the doors (front first)
 	attached  map[int32]bool
 	Anchors   [][3]int32  // node triplets that carry decor items
+	Lattices  []Lattice   // deformation cages of deformable decor (engine components)
 	groups    []partGroup // bolted assemblies (for fastener shock loads)
 	nodeGroup map[int32]int
 	anchorRef map[[3]int32]int

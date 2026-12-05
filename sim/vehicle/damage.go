@@ -88,6 +88,12 @@ func (v *Vehicle) updateDamage(dt float64) {
 	if v.coolant > 0.5 && v.EngineTemp > target {
 		cool = math.Max(cool, (v.EngineTemp-target)*2) // thermostat open
 	}
+	// A torn hose or a stopped water pump: the coolant no longer
+	// circulates through the radiator, and a torn hose pours it out.
+	if c := d.EngineParts.Cooling; c > 0 && !v.noRadiator {
+		cool *= 1 - 0.85*c
+		v.coolant = math.Max(0, v.coolant-d.EngineParts.Hoses*0.06*dt)
+	}
 	v.EngineTemp += (heat - cool) * dt
 	heatDamage := 0.0
 	if v.EngineTemp > 125 {
@@ -102,6 +108,8 @@ func (v *Vehicle) updateDamage(dt float64) {
 	// misfire even while it still pulls.
 	ep := &d.EngineParts
 	v.PT.Engine.Misfire = Clamp01(math.Max((0.75-health)/0.75, math.Max(0.8*ep.Compression, 0.5*ep.Intake)))
+	// A wrecked bellhousing or gearbox slips the clutch or drives nothing.
+	v.PT.Decoupled = ep.Decoupled
 
 	// Wheels.
 	d.Wheels = d.Wheels[:0]
@@ -116,7 +124,7 @@ func (v *Vehicle) updateDamage(dt float64) {
 	// Overall: weighted mix of structure, engine and wheels.
 	sum, wsum := 0.0, 0.0
 	for p := Part(0); p < NumParts; p++ {
-		if engineComponent(p) && p != PartEngine {
+		if (engineComponent(p) && p != PartEngine) || p == PartCooling {
 			continue // the engine counts once (its components are in EngineParts)
 		}
 		wt := 1.0
@@ -143,14 +151,20 @@ func (v *Vehicle) updateDamage(dt float64) {
 	d.Overall = math.Min(1, (sum+wheel*1.5)/(wsum+float64(len(d.Wheels))*1.5)*1.8)
 }
 
+// partBeams is how many beams part p has. The counts are taken once (and
+// again only if beams are added): rescanning every beam for every part at
+// 100 Hz was a noticeable share of the physics time.
 func partBeams(v *Vehicle, p Part) float64 {
-	n := 0
-	for i := range v.Body.Beams {
-		if Part(v.Body.Beams[i].Part) == p {
-			n++
+	if v.partBeamN != len(v.Body.Beams) {
+		v.partBeamCount = [NumParts]float64{}
+		for i := range v.Body.Beams {
+			if pp := v.Body.Beams[i].Part; pp >= 0 && pp < int(NumParts) {
+				v.partBeamCount[pp]++
+			}
 		}
+		v.partBeamN = len(v.Body.Beams)
 	}
-	return float64(n)
+	return v.partBeamCount[p]
 }
 
 // Clamp01 limits x to [0, 1].

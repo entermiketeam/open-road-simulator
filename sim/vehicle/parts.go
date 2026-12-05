@@ -56,6 +56,10 @@ const (
 	PartCylinderHead
 	PartOilPan
 	PartIntake
+	PartExhaustManifold // headers / exhaust manifold on the head
+	PartAccessories     // front accessory drive: timing cover, pulleys, belt, water pump, alternator, fan
+	PartGearbox         // bellhousing and gearbox bolted to the back of the block
+	PartCooling         // coolant hoses between the radiator and the engine
 	NumParts
 )
 
@@ -70,17 +74,24 @@ var partNames = [NumParts]string{
 	"liner_fl", "liner_fr", "liner_rl", "liner_rr",
 	"dashboard", "steering_column", "seat_l", "seat_r", "seat_rear", "console",
 	"cylinder_head", "oil_pan", "intake_manifold",
+	"exhaust_manifold", "accessory_drive", "gearbox", "coolant_hoses",
 }
 
 // engineComponent reports whether p is one of the engine's own physical
-// components (block, head, oil pan, intake). They carry their own masses.
+// components (block, head, oil pan, intake, exhaust manifold, accessory
+// drive, gearbox). They carry their own masses. (The coolant hoses have no
+// nodes of their own: they are beams between the radiator and the engine.)
 func engineComponent(p Part) bool {
-	return p == PartEngine || p == PartCylinderHead || p == PartOilPan || p == PartIntake
+	switch p {
+	case PartEngine, PartCylinderHead, PartOilPan, PartIntake, PartExhaustManifold, PartAccessories, PartGearbox:
+		return true
+	}
+	return false
 }
 
 // engineBayPart reports whether p belongs to the engine or its cooling: nodes
 // that bolt-on parts and the cabin must not be mounted to.
-func engineBayPart(p Part) bool { return engineComponent(p) || p == PartRadiator }
+func engineBayPart(p Part) bool { return engineComponent(p) || p == PartRadiator || p == PartCooling }
 
 func (p Part) String() string { return partNames[p] }
 

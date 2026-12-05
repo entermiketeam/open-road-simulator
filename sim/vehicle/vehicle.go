@@ -107,6 +107,8 @@ type Vehicle struct {
 	noBattery                     bool // battery removed: no electrics (lights)
 	tip                           tipperState
 	motor                         motorState     // engine block state (enginephys.go)
+	partBeamCount                 [NumParts]float64
+	partBeamN                     int // len(Body.Beams) when partBeamCount was taken
 	bendBase                      map[int32]Vec3 // settled frame shape (structure.go)
 	doorBase                      map[Part][4]float64
 	settled                       bool           // bendBase / doorBase are the settled shape
@@ -261,6 +263,7 @@ func (v *Vehicle) Reset(e *env.Environment, atSpawn bool) {
 		if c.IsFinite() && f.IsFinite() && !v.Exploded {
 			pos = c
 			yaw = math.Atan2(f.Y, f.X)
+			pos = v.clearSpot(e, pos, yaw)
 			pos.Z = e.Ground(V(pos.X, pos.Y, pos.Z+50)).Point.Z + 0.3
 		}
 	}
@@ -280,6 +283,48 @@ func (v *Vehicle) Reset(e *env.Environment, atSpawn bool) {
 	if !atSpawn {
 		v.spawnPos, v.spawnYaw = spawnPos, spawnYaw // keep the original spawn
 	}
+}
+
+// clearSpot finds where a recovered vehicle can stand at heading yaw near
+// pos without overlapping a wall, barrier or building: recovering a wreck
+// that stopped against a wall used to rebuild the car half inside it, and
+// the collision threw it out and damaged it again at once (or on top of
+// a wall it had been thrown onto, to fall off). The car's footprint is
+// sampled a little above the ground; if anything solid is there or the
+// ground under it is not level, the nearest clear spot stepped back, forward or sideways (up to
+// 8 m) is used, else pos as before.
+func (v *Vehicle) clearSpot(e *env.Environment, pos Vec3, yaw float64) Vec3 {
+	sh := v.Def.Shape
+	front, rear := sh.Wheelbase/2+sh.FrontOverhang, -(sh.Wheelbase/2 + sh.RearOverhang)
+	f, l := V(math.Cos(yaw), math.Sin(yaw), 0), V(-math.Sin(yaw), math.Cos(yaw), 0)
+	var buf []softbody.Contact
+	blocked := func(c Vec3) bool {
+		lo, hi := math.Inf(1), math.Inf(-1)
+		for x := rear; x <= front+1e-9; x += (front - rear) / 6 {
+			for _, y := range []float64{-sh.HalfWidth, 0, sh.HalfWidth} {
+				p := c.Add(f.Scale(x)).Add(l.Scale(y))
+				g := e.Ground(V(p.X, p.Y, p.Z+50)).Point.Z
+				lo, hi = math.Min(lo, g), math.Max(hi, g)
+				for _, h := range []float64{0.35, 0.8, 1.3} {
+					if buf = e.SideContacts(V(p.X, p.Y, g+h), 0.15, buf[:0]); len(buf) > 0 {
+						return true
+					}
+				}
+			}
+		}
+		return hi-lo > 0.4 // straddling a ledge (a wreck thrown onto a wall top): it would fall off
+	}
+	if !blocked(pos) {
+		return pos
+	}
+	for d := 0.5; d <= 8; d += 0.5 {
+		for _, dir := range []Vec3{f.Scale(-1), f, l, l.Scale(-1)} {
+			if c := pos.Add(dir.Scale(d)); !blocked(c) {
+				return c
+			}
+		}
+	}
+	return pos
 }
 
 // EngineSettling reports whether the engine is still changing state after
@@ -339,6 +384,7 @@ func (v *Vehicle) Substep(dt float64, e *env.Environment, g Vec3) {
 		ext += w.linerContact(b) // the tyre against its arch liner
 		pw := &v.ptWheels[i]
 		pw.ExtTorque, pw.Resist = ext, res
+		pw.Ground = w.GroundOmega
 		pw.Seized = w.Broken && w.Contact && w.Def.Type == Independent
 		pw.BrakeScale = 1
 		if v.absOn[i] {
@@ -389,6 +435,7 @@ func (v *Vehicle) Substep(dt float64, e *env.Environment, g Vec3) {
 		v.BoundaryHit = true
 	}
 	v.partShock(dt)
+	v.engineShock(dt)
 
 	v.time += dt
 	v.steps++
@@ -470,15 +517,23 @@ func (v *Vehicle) updateControls(dt float64) {
 		v.absAct = v.absAct || on
 	}
 
-	// TCS: cut throttle when driven wheels spin.
+	// TCS: cut throttle when driven wheels spin. Pulling away, the slip
+	// ratio (divided by a ground speed near zero) reads enormous for any
+	// tyre working normally, and TCS cut the throttle by 80 % at every
+	// launch; below 5 m/s it now looks at how fast the tyre actually spins
+	// over the ground.
 	v.tcsAct = false
 	if v.Assists.TCS {
 		maxSlip := 0.0
+		lowSpeed := math.Min(1, math.Max(speed, 1)/5)
 		for i, w := range v.Wheels {
 			if v.ptWheels[i].DriveTorque != 0 && w.Contact {
-				maxSlip = math.Max(maxSlip, w.Result.SlipRatio)
+				maxSlip = math.Max(maxSlip, w.Result.SlipRatio*lowSpeed)
 			}
 		}
+		// Cut while a driven tyre spins beyond its grip, restore when it
+		// grips again (the ramp keeps cutting until the spin stops: at
+		// speed a rear-drive car must not hold 30 % wheelspin).
 		if maxSlip > 0.18 && speed > 1 {
 			v.tcsCut = math.Min(0.8, v.tcsCut+3*dt)
 			v.tcsAct = true

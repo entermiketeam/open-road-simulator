@@ -50,6 +50,8 @@ type eng struct {
 	style      string
 	kb, kp, ki kit
 	kh         [2]kit
+	kx         [2]kit // exhaust manifold (per bank)
+	ka, kg     kit    // accessory drive, gearbox
 }
 
 // on selects the kit the following decor is mounted on.
@@ -110,6 +112,7 @@ func (bb *BodyBuild) engineBay(def *Def) {
 	st := &bb.sts[bb.stationIndex(ex)]
 	e := &eng{k: bb.kit(bb.anchor(bb.Engine[0], bb.Engine[1], st.T[0])), q: QuatIdent, sw: 1}
 	e.kb, e.kp, e.ki, e.kh = e.k, e.k, e.k, [2]kit{e.k, e.k}
+	e.kx, e.ka, e.kg = [2]kit{e.k, e.k}, e.k, e.k
 	style := engineStyle(def.Powertrain.Engine.Name)
 	cover, accent := engineColors(def.Look.Interior)
 
@@ -190,7 +193,7 @@ func (bb *BodyBuild) engineBay(def *Def) {
 		e.inline(6, colIron, colAlu, cover, true)
 	case "i4d":
 		e.inline(4, colIron, colAlu, cover, true)
-		e.on(e.kb)
+		e.on(e.kg)
 		e.box(V(-e.l/2-0.14, 0, 0.36*h), V(0.14, 0.15, 0.2*h), QuatIdent, colAlu) // gearbox
 	}
 	e.on(e.kb)
@@ -384,22 +387,25 @@ func (e *eng) inline(n int, block, head, cover [3]float32, diesel bool) {
 		}
 		e.on(e.ki)
 		e.box(V(x, 0.2, 0.68*h), V(0.028, 0.06, 0.03), QuatIdent, colAlu) // intake runner
-		e.on(e.kh[0])
-		e.pipe(V(x, -0.15, 0.66*h), V(x*0.6, -0.25, 0.4*h), 0.024, colRust) // exhaust
+		e.on(e.kx[0])
+		e.pipe(V(x, -0.15, 0.66*h), V(x*0.6, -0.25, 0.4*h), 0.024, colRust) // exhaust header
 	}
 	e.on(e.ki)
 	e.box(V(0, 0.27, 0.68*h), V(l*0.4, 0.05, 0.07*h), QuatIdent, colAlu) // intake plenum
-	e.on(e.kb)
+	e.on(e.kx[0])
 	e.pipe(V(0, -0.25, 0.4*h), V(-l*0.5, -0.22, 0.08*h), 0.04, colRust) // collector
+	e.on(e.kb)
 	e.pipe(V(l*0.1, -0.19, 0.55*h), V(l*0.1, -0.2, 0.86*h), 0.006, colYellow)
 	e.cyl(V(l*0.1, -0.2, 0.88*h), V(1, 0, 0), 0.015, 0.004, colYellow) // dipstick handle
 	if diesel {                                                        // turbocharger on the exhaust side
 		t := V(-l*0.15, -0.28, 0.5*h)
+		e.on(e.kx[0])
 		e.cyl(t, V(1, 0, 0), 0.07, 0.04, colHot)
 		e.cyl(t.Add(V(0.08, 0, 0)), V(1, 0, 0), 0.06, 0.03, colAlu)
+		e.on(e.kb)
 		e.pipe(t.Add(V(0.1, 0, 0.05)), V(l*0.3, 0.27, 0.68*h), 0.035, colBlack)
 	}
-	e.on(e.kb)
+	e.on(e.ka)
 	e.frontEnd(0.17)
 }
 
@@ -418,12 +424,15 @@ func (e *eng) vee(n int, block, cover, accent [3]float32, carb bool) {
 		e.box(V(-0.01, s*0.21, 0.72*h), V(l*0.44, 0.06, 0.05*h), q, cover)
 		for i := 0; i < per; i++ {
 			x := (-l/2 + l*(float64(i)+0.5)/float64(per)) * 0.85
+			e.on(e.kx[bank])
 			e.pipe(V(x, s*0.26, 0.5*h), V(x*0.6, s*0.33, 0.22*h), 0.022, colRust) // header
+			e.on(e.kh[bank])
 			if carb {
 				e.box(V(x, s*0.28, 0.62*h), V(0.012, 0.02, 0.012), QuatIdent, colBlack) // plug boot
 				e.pipe(V(x, s*0.28, 0.63*h), V(-l/2+0.04, s*0.03, 0.84*h), 0.005, accent)
 			}
 		}
+		e.on(e.kx[bank])
 		e.pipe(V(0, s*0.33, 0.22*h), V(-l*0.6, s*0.3, 0.06*h), 0.035, colRust) // collector
 		if !carb {                                                             // twin turbos, one per bank, piped to the front intercooler
 			t := V(-l*0.15, s*0.34, 0.36*h)
@@ -444,6 +453,6 @@ func (e *eng) vee(n int, block, cover, accent [3]float32, carb bool) {
 			e.box(V(0, s*0.12, 0.9*h), V(l*0.4, 0.025, 0.012), QuatIdent, accent)
 		}
 	}
-	e.on(e.kb)
+	e.on(e.ka)
 	e.frontEnd(0.2)
 }

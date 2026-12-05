@@ -42,7 +42,7 @@ performance.
 | Surfaces | Asphalt, concrete, dirt, gravel, grass, mud and sand. Grip, slip behavior and rolling resistance differ per surface. Loose surfaces add small-scale bumps that the suspension feels. |
 | Powertrain | Torque curve, engine friction and braking, idle controller, rev limiter, launch clutch or converter creep, manual and automatic gearboxes with a shift schedule, and FWD/RWD/AWD with open, locked or torque-sensing LSD differentials (front, rear and center). Clutch, diffs and brakes are solved as clamped velocity constraints, so the driveline stays stable even locked in first gear. |
 | Damage | Per-part plastic work and broken beams for every panel and the structure: bumpers, hood, trunk / tailgate, roof and pillars, four doors, fenders, quarters, the **chassis** in three zones (front rails and crumple zone, the cabin floor and sills, rear rails), engine and radiator. Doors, hood and trunk are separate two-layer panels that dent on their own; fenders and quarters are body skin that dents apart from the rails. **Contact stops** keep the exterior out of the interior: a door skin can dent in about 7 cm, then bears on the cabin cross structure; the hood crumples down onto the engine block. The structure report measures chassis bend and cabin intrusion. Consequences: a bent front chassis bends the steering rack (less lock), a crushed door jams (you climb out the other side), crushed bodywork pressed onto a tyre rubs and slows it (and can cut it), a hood whose latch has torn blows open at speed. Wheel corners track bent arms (toe/camber), spring and damper damage, flats and collapse. A damaged radiator leaks coolant, the engine overheats, loses power and misfires, and can eventually seize. |
-| Engine | The engine is its own soft-body assembly, sized and laid out from each vehicle's engine (inline-six, V8, twin-turbo V6, transverse or truck diesel, cab-over twin) and built from separate components with their own mass and material: an iron or aluminium **block**, one **cylinder head** per bank bolted to the deck by breakable head-bolt/gasket beams, a thin steel **oil pan** (the engine's lowest part), an **intake manifold**, and a crushable **radiator** core on the nose. Contact stops carry the crash into them: the bumper drives back into the radiator, the radiator and nose into the block's front face, the upper nose into the heads and intake, the block into the firewall, the hood down onto the heads; the pan meets the ground. Each component's damage is its own plastic work and broken beams, so it depends on how hard and where the engine is hit. Consequences: a holed radiator or a blown head gasket loses coolant (steam, overheating); a bent head or lifted gasket loses compression (misfire, less power); a cracked intake leaks air (misfire, less power); a cracked block or a dented or torn-off pan leaks oil, and an engine run dry wears and seizes. The engine decor rides on the component it belongs to, so a head knocked askew or a pan pushed in shows. |
+| Engine | Every combustion vehicle (and any added later: it is built from the engine's name, size and mass, never per model) gets an engine that is its own soft-body assembly, laid out from its engine type (inline-six, V8, twin-turbo V6, transverse or truck diesel, cab-over twin). Its components have their own nodes, mass and material: an iron or aluminium **block** that bends under a heavy squeeze and **cracks** (beams that fail in compression, not only in tension), an eight-node **cylinder head** per bank held down by head-bolt/gasket beams, a thin steel **oil pan** with a sump, an **intake manifold**, steel **exhaust manifolds** on studs, the **accessory drive** (timing cover, pulleys, belt, water pump, alternator, fan) on brackets at the front, the **gearbox** and bellhousing behind the block on its own mount, **coolant hoses** to the radiator, and the crushable **radiator**. Contact stops carry the crash into them from every side: the nose and radiator into the accessory drive and the block, the block into the firewall, the inner fenders into the sides of the engine, the hood down onto the heads, intake and pulleys; the pan meets the ground, and blows straight onto the engine load it through its own colliding nodes. Each component's damage is its own plastic work and broken beams, so it depends on how hard and from where the engine is hit; a light knock leaves it alone. **What you see is what the physics did:** every engine component is drawn on an eight-node deformation cage, so a bent block, a head crushed by the hood, a dented pan or a pushed-in pulley end is drawn bent; parts torn off fall away as debris. Consequences: a holed radiator, torn hose or thrown belt (stopped water pump) loses coolant and overheats the engine; a bent head or a lifted, shifted or crushed gasket loses compression (misfire, less power, steam); a cracked intake leaks air; a torn exhaust manifold costs a little power; a cracked block or a dented or torn-off pan leaks oil (blue smoke), and an engine run dry wears and seizes; a cracked or misaligned bellhousing makes the clutch slip, a torn-off one drives nothing; overload on the block bends rods inside. A wrecked or seized engine stops and cannot be restarted. The damage panel lists every component, how far the castings are bent and any loss of drive. |
 | Collisions | Nodes collide with the terrain and static props (boxes, ramps, walls, trees, poles). Vehicles collide with each other via nodes against skin triangles plus volumetric node spheres. |
 | Multithreading | Each frame, vehicles that can't touch are split into islands. Each island runs all its substeps on its own goroutine, so there is no per-substep barrier. The results are bit-identical to stepping each vehicle alone. |
 
@@ -312,6 +312,29 @@ and fuselage bending and tearing with the impact, and stays as a wreck for
 ten minutes.
 
 ### Fixes in this update
+
+* **Freezes while driving.** The physics loop held the world lock for up
+  to 200 substeps at a time whenever the machine fell behind (traffic,
+  several cars, crash debris, a slower computer), and each frame needs
+  that lock once per vehicle, so it queued behind one such batch every
+  time: with three busy cars the game dropped to 14 frames a second, with
+  six to 6 (a quarter of a second per frame). Physics now runs in short
+  slices and lets a waiting frame go first; with ten busy cars frames
+  still come back in about 13 ms. If the computer cannot keep up, the
+  simulation runs in slow motion instead of freezing the controls.
+* **Throttle that did nothing.** Each `./play.sh` opens a new browser tab,
+  and an old tab reconnects by itself when the server restarts; both sent
+  their keys every frame, so the idle tab kept overwriting the driver's
+  throttle and brake (the car crawled, braked weakly or not at all). The
+  server now takes the controls from the tab with keyboard focus.
+* **Sluggish launches.** Pulling away, the automatic read the spinning
+  driven wheels as road speed: it shifted into second at walking pace,
+  bogged down, shifted back, and every shift cut the drive. It now shifts
+  on road speed. Traction control held an 80 % throttle cut for seconds
+  whenever a tyre spun; it now trims the throttle in proportion to the
+  wheelspin. A hatchback covers 0-56 km/h in 5 s instead of 0-43.
+* **Less work per step.** The damage report counted every part's beams by
+  scanning all of them, 100 times a second; the counts are now kept.
 
 * **Sparrow (three-wheeler).** Its front is now **one full wheel** on the
   centreline (it was drawn as two small wheels side by side); it is still

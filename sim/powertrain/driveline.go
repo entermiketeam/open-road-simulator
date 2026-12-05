@@ -65,6 +65,10 @@ type Wheel struct {
 	Resist     float64 // rolling resistance torque magnitude
 	BrakeScale float64 // ABS modulation (1 = full)
 	Seized     bool    // wheel bearing destroyed: acts as a full brake
+	// Ground is the spin the wheel would have rolling over the ground
+	// without slip (rad/s); 0 when unknown. The automatic shifts on it, so
+	// wheelspin does not read as road speed.
+	Ground float64
 
 	// Outputs.
 	DriveTorque float64
@@ -89,6 +93,11 @@ type Powertrain struct {
 	Gear         int // -1 = reverse, 0 = neutral, 1..n
 	ClutchEngage float64
 	ClutchTorque float64 // last transmitted torque at the clutch (N·m)
+	// Decoupled is how much of the clutch's capacity a damaged bellhousing
+	// or gearbox mount loses (0 intact .. 1 no drive at all): a cracked,
+	// misaligned bellhousing makes the clutch slip, a torn-off one
+	// transmits nothing (set by the vehicle's damage model).
+	Decoupled    float64
 	Shifting     bool
 	Refused      int // downshifts refused because they would over-rev the engine
 
@@ -266,7 +275,7 @@ func (p *Powertrain) Step(dt float64, w []Wheel, in Inputs) {
 	p.accDiff = [3]float64{}
 	p.updateLockTorques()
 	ie := s.Engine.Inertia
-	capC := s.ClutchTorque * p.ClutchEngage * dt
+	capC := s.ClutchTorque * p.ClutchEngage * (1 - Clamp(p.Decoupled, 0, 1)) * dt
 	// Slipper clutch: if the wheels drag the engine past its limiter (down
 	// a hill in a low gear, or landing from a jump), the clutch slips
 	// instead of spinning the engine apart.
@@ -454,7 +463,18 @@ func (p *Powertrain) autoShift(w []Wheel, throttle float64) {
 		return
 	}
 	e := &p.Spec.Engine
+	// Shift on road speed, not on the driven wheels' spin: spinning them up
+	// at a launch used to shift into second at walking pace, bog down,
+	// shift back, and leave the car without drive through every shift.
 	shaft := math.Abs(shaftOmega(w))
+	ground, known := 0.0, false
+	for i := range w {
+		ground += w[i].weight * w[i].Ground
+		known = known || w[i].Ground != 0
+	}
+	if known {
+		shaft = math.Min(shaft, math.Abs(ground))
+	}
 	rpmIn := func(g int) float64 { return math.Abs(p.Ratio(g)) * shaft / RPMToRad }
 	up := Lerp(0.50, 0.94, Clamp(throttle, 0, 1)) * e.RedlineRPM
 	down := Lerp(0.28, 0.55, Clamp(throttle, 0, 1)) * e.RedlineRPM
